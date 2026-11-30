@@ -57,10 +57,12 @@ func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return next(c)
 			}
 
-			timeoutContext, cancel := context.WithTimeout(c.Request().Context(), config.Timeout)
+			req := c.Request()
+			timeoutContext, cancel := context.WithTimeout(req.Context(), config.Timeout)
 			defer cancel()
 
-			c.SetRequest(c.Request().WithContext(timeoutContext))
+			c.SetRequest(req.WithContext(timeoutContext))
+			defer c.SetRequest(req)
 
 			if err := next(c); err != nil {
 				return config.ErrorHandler(c, err)
