@@ -1279,6 +1279,23 @@ func TestEchoContext(t *testing.T) {
 	e.ReleaseContext(c)
 }
 
+func TestEchoServeHTTPClearsPathValuesBeforePooling(t *testing.T) {
+	e := New()
+	var pooled *Context
+	e.GET("/a/:id/:token", func(c *Context) error {
+		pooled = c
+		return c.NoContent(http.StatusOK)
+	})
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a/1/secret", nil))
+
+	// pooled now sits in the pool; it must not keep the request's path values alive.
+	assert.Empty(t, *pooled.pathValues)
+	for i, pv := range (*pooled.pathValues)[:cap(*pooled.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
+}
+
 func TestPreMiddlewares(t *testing.T) {
 	e := New()
 	assert.Equal(t, 0, len(e.PreMiddlewares()))

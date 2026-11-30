@@ -863,7 +863,11 @@ func (e *Echo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serveHTTP implements `http.Handler` interface, which serves HTTP requests.
 func (e *Echo) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c := e.contextPool.Get().(*Context)
-	defer e.contextPool.Put(c)
+	defer func() {
+		// Drop the request's path values before pooling so an idle Context does not keep them alive.
+		c.clearPathValues()
+		e.contextPool.Put(c)
+	}()
 
 	c.Reset(r, w)
 

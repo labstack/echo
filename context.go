@@ -152,7 +152,13 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
 	c.path = ""
-	// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+	c.clearPathValues()
+}
+
+// clearPathValues empties pathValues and zeroes its whole backing array, so a pooled Context does not keep
+// the previous request's path parameter strings alive.
+// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+func (c *Context) clearPathValues() {
 	clear((*c.pathValues)[:cap(*c.pathValues)])
 	*c.pathValues = (*c.pathValues)[:0]
 }
