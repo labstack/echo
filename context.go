@@ -573,21 +573,25 @@ func (c *Context) writeJSONPHeader(code int, callback string) error {
 }
 
 func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
-	if err = c.writeJSONPHeader(code, callback); err != nil {
-		return
+	if !isValidJSONPCallback(callback) {
+		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
-		return
-	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
-		return
-	}
+
+	// As with json(), hold the status code and headers back until the serializer writes its first
+	// byte, so a serializer that fails before writing anything sends no response and the error
+	// handler can send its own.
+	resp := c.Response()
+	c.SetResponse(&jsonpWriter{
+		ResponseWriter: &delayedStatusWriter{ResponseWriter: resp, status: code},
+		contentType:    MIMEApplicationJavaScriptCharsetUTF8,
+		prefix:         []byte(callback + string(jsonpOpen)),
+	})
+	defer c.SetResponse(resp)
+
 	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
-		return
-	}
+	_, err = c.response.Write(jsonpClose)
 	return
 }
 

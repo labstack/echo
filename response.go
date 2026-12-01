@@ -225,6 +225,34 @@ func (w *delayedStatusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// jsonpWriter writes the JSONP callback prefix ahead of the first serialized byte, so a serializer
+// that fails before writing leaves the status code uncommitted for the error handler.
+type jsonpWriter struct {
+	http.ResponseWriter
+	contentType string
+	prefix      []byte
+	wrote       bool
+}
+
+func (w *jsonpWriter) Write(data []byte) (int, error) {
+	if !w.wrote {
+		w.wrote = true
+		header := w.ResponseWriter.Header()
+		if header.Get(HeaderContentType) == "" {
+			header.Set(HeaderContentType, w.contentType)
+		}
+		header.Set(HeaderXContentTypeOptions, "nosniff")
+		if _, err := w.ResponseWriter.Write(w.prefix); err != nil {
+			return 0, err
+		}
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *jsonpWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // headResponseWriter captures the response that a GET handler would produce for a
 // rewritten HEAD request, suppresses the body, and preserves response metadata.
 //
