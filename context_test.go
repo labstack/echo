@@ -247,6 +247,19 @@ func TestContextJSONErrorsOut(t *testing.T) {
 	assert.Empty(t, rec.Body.String())       // body must not be sent to the client
 }
 
+func TestContextJSONPErrorsOut(t *testing.T) {
+	e := New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, rec)
+
+	err := c.JSONP(http.StatusAccepted, "callback", make(chan bool))
+	assert.EqualError(t, err, "json: unsupported type: chan bool")
+
+	assert.Equal(t, http.StatusOK, rec.Code) // status code must not be sent to the client
+	assert.Empty(t, rec.Body.String())       // body must not be sent to the client
+}
+
 func TestContextJSONWithNotEchoResponse(t *testing.T) {
 	e := New()
 	rec := httptest.NewRecorder()
