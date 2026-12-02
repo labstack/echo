@@ -703,11 +703,25 @@ func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 }
 
 // Stream sends a streaming response with status code and content type.
-func (c *Context) Stream(code int, contentType string, r io.Reader) (err error) {
+func (c *Context) Stream(code int, contentType string, r io.Reader) error {
+	header := c.response.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
 	c.writeContentType(contentType)
-	c.response.WriteHeader(code)
-	_, err = io.Copy(c.response, r)
-	return
+
+	writer := delayedStatusWriter{ResponseWriter: c.response, status: code}
+	_, err := io.Copy(&writer, r)
+	if !writer.committed {
+		// Send headers on an empty success, or restore them for the error handler.
+		switch {
+		case err == nil:
+			writer.WriteHeader(code)
+		case hasContentType:
+			header[HeaderContentType] = previousContentType
+		default:
+			header.Del(HeaderContentType)
+		}
+	}
+	return err
 }
 
 // File sends a response with the content of the file.
