@@ -562,6 +562,14 @@ func isValidJSONPCallback(callback string) bool {
 }
 
 // writeJSONPHeader validates the callback and writes the JSONP response headers.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 func (c *Context) writeJSONPHeader(code int, callback string) error {
 	if !isValidJSONPCallback(callback) {
 		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
@@ -576,16 +584,16 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if err = c.writeJSONPHeader(code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
 	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
+	if err = c.writeAll(jsonpClose); err != nil {
 		return
 	}
 	return
@@ -653,11 +661,10 @@ func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
 	if _, err = c.response.Write(jsonpOpen); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(b); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
-	return
+	return c.writeAll(jsonpClose)
 }
 
 func (c *Context) xml(code int, i any, indent string) (err error) {
@@ -667,7 +674,7 @@ func (c *Context) xml(code int, i any, indent string) (err error) {
 	if indent != "" {
 		enc.Indent("", indent)
 	}
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
 	return enc.Encode(i)
@@ -690,16 +697,14 @@ func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Blob sends a blob response with status code and content type.
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Stream sends a streaming response with status code and content type.
