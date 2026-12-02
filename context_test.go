@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"text/template"
 	"time"
 
@@ -191,6 +192,53 @@ func TestContextStream(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "text/event-stream", rec.Header().Get(HeaderContentType))
 		assert.Equal(t, "data: index 0\n\ndata: index 1\n\ndata: index 2\n\n", rec.Body.String())
+	}
+}
+
+func TestContextStreamSourceError(t *testing.T) {
+	streamErr := NewHTTPError(http.StatusServiceUnavailable, "stream unavailable")
+	tests := []struct {
+		name        string
+		reader      io.Reader
+		status      int
+		contentType string
+		body        string
+	}{
+		{
+			name:        "before any bytes",
+			reader:      iotest.ErrReader(streamErr),
+			status:      http.StatusServiceUnavailable,
+			contentType: MIMEApplicationJSON,
+			body:        "{\"message\":\"stream unavailable\"}\n",
+		},
+		{
+			name:        "after the first chunk",
+			reader:      io.MultiReader(strings.NewReader("chunk"), iotest.ErrReader(streamErr)),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+			body:        "chunk",
+		},
+		{
+			name:        "empty stream",
+			reader:      strings.NewReader(""),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New()
+			e.GET("/", func(c *Context) error {
+				return c.Stream(http.StatusCreated, MIMEOctetStream, tt.reader)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+			assert.Equal(t, tt.status, rec.Code)
+			assert.Equal(t, tt.contentType, rec.Result().Header.Get(HeaderContentType))
+			assert.Equal(t, tt.body, rec.Body.String())
+		})
 	}
 }
 
