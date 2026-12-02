@@ -333,6 +333,13 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
+				if retries < config.RetryCount && req.GetBody != nil {
+					body, bodyErr := req.GetBody()
+					if bodyErr != nil {
+						return config.ErrorHandler(c, bodyErr)
+					}
+					req.Body = body
+				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
 				proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
