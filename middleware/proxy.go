@@ -34,6 +34,7 @@ type ProxyConfig struct {
 
 	// RetryCount defines the number of times a failed proxied request should be retried
 	// using the next available ProxyTarget. Defaults to 0, meaning requests are never retried.
+	// Retrying can repeat upstream side effects; use RetryFilter to select operations that are safe to retry.
 	RetryCount int
 
 	// RetryFilter defines a function used to determine if a failed request to a
@@ -312,6 +313,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			req.Header.Del("Forwarded")
 
 			retries := config.RetryCount
+			var previousBody *proxyRetryBody
 			for {
 				tgt, err := config.Balancer.Next(c)
 				if err != nil {
@@ -333,12 +335,17 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
-				if retries < config.RetryCount && req.GetBody != nil {
+				if previousBody != nil && req.Body == previousBody && req.GetBody != nil {
 					body, bodyErr := req.GetBody()
 					if bodyErr != nil {
 						return config.ErrorHandler(c, bodyErr)
 					}
 					req.Body = body
+				}
+				if retries > 0 && req.Body != nil && req.Body != http.NoBody {
+					// Mark the body forwarded by this attempt. A balancer may supply a fresh body on the next attempt.
+					previousBody = &proxyRetryBody{ReadCloser: req.Body}
+					req.Body = previousBody
 				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
@@ -358,6 +365,10 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			}
 		}
 	}, nil
+}
+
+type proxyRetryBody struct {
+	io.ReadCloser
 }
 
 // StatusCodeContextCanceled is a custom HTTP status code for situations
