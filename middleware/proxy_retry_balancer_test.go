@@ -59,6 +59,7 @@ func TestProxyRetryPreservesBalancerBody(t *testing.T) {
 					},
 				}
 				transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+					defer func() { _ = r.Body.Close() }()
 					attempts++
 					b, readErr := io.ReadAll(r.Body)
 					require.NoError(t, readErr)
@@ -74,7 +75,8 @@ func TestProxyRetryPreservesBalancerBody(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, 2, attempts)
 				assert.Zero(t, getBodyCalls, "a new body supplied by the balancer must be forwarded as supplied")
-				assert.Equal(t, 1, original.closes)
+				// The HTTP server owns the incoming body. Older ReverseProxy versions leave it for the server to close.
+				assert.LessOrEqual(t, original.closes, 1)
 				assert.Equal(t, 1, fresh.closes)
 			})
 		}
@@ -104,6 +106,7 @@ func TestProxyRetryReplaysClonedRequestBody(t *testing.T) {
 		},
 	}
 	transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+		defer func() { _ = r.Body.Close() }()
 		attempts++
 		b, readErr := io.ReadAll(r.Body)
 		require.NoError(t, readErr)
@@ -117,7 +120,8 @@ func TestProxyRetryReplaysClonedRequestBody(t *testing.T) {
 	require.NoError(t, handler(e.NewContext(req, httptest.NewRecorder())))
 	require.Equal(t, 3, attempts)
 	require.Len(t, bodies, 3)
-	for _, body := range bodies {
+	require.LessOrEqual(t, original.closes, 1)
+	for _, body := range bodies[1:] {
 		require.Equal(t, 1, body.closes)
 	}
 }

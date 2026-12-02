@@ -313,6 +313,11 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			req.Header.Del("Forwarded")
 
 			retries := config.RetryCount
+			var incomingBody *proxyRetryBody
+			if retries > 0 && req.Body != nil && req.Body != http.NoBody {
+				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
+				req.Body = incomingBody
+			}
 			var previousBody *proxyRetryBody
 			for {
 				tgt, err := config.Balancer.Next(c)
@@ -342,14 +347,24 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 					}
 					req.Body = body
 				}
-				if retries > 0 && req.Body != nil && req.Body != http.NoBody {
-					// Mark the body forwarded by this attempt. A balancer may supply a fresh body on the next attempt.
-					previousBody = &proxyRetryBody{ReadCloser: req.Body}
-					req.Body = previousBody
+				var forwardedBody *proxyRetryBody
+				if config.RetryCount > 0 && req.Body != nil && req.Body != http.NoBody {
+					forwardedBody = incomingBody
+					if req.Body != incomingBody {
+						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
+						req.Body = forwardedBody
+					}
+					previousBody = forwardedBody
 				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
-				proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
+				func() {
+					// The server owns the incoming body; the proxy owns reconstructed and balancer-supplied bodies.
+					if forwardedBody != nil && forwardedBody != incomingBody {
+						defer forwardedBody.Close()
+					}
+					proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
+				}()
 
 				err, hasError := c.Get("_error").(error)
 				if !hasError {
@@ -369,6 +384,15 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 
 type proxyRetryBody struct {
 	io.ReadCloser
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (b *proxyRetryBody) Close() error {
+	b.closeOnce.Do(func() {
+		b.closeErr = b.ReadCloser.Close()
+	})
+	return b.closeErr
 }
 
 // StatusCodeContextCanceled is a custom HTTP status code for situations
