@@ -318,7 +318,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
 				req.Body = incomingBody
 			}
-			var previousBody *proxyRetryBody
+			forwardedBodies := make(map[*proxyRetryBody]struct{})
 			for {
 				tgt, err := config.Balancer.Next(c)
 				if err != nil {
@@ -340,7 +340,9 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
-				if previousBody != nil && req.Body == previousBody && req.GetBody != nil {
+				// A balancer can clone an earlier request and reuse its consumed body.
+				body, _ := req.Body.(*proxyRetryBody)
+				if _, sent := forwardedBodies[body]; sent && req.GetBody != nil {
 					body, bodyErr := req.GetBody()
 					if bodyErr != nil {
 						return config.ErrorHandler(c, bodyErr)
@@ -354,7 +356,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
 						req.Body = forwardedBody
 					}
-					previousBody = forwardedBody
+					forwardedBodies[forwardedBody] = struct{}{}
 				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.

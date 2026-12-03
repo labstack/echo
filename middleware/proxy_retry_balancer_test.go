@@ -84,45 +84,63 @@ func TestProxyRetryPreservesBalancerBody(t *testing.T) {
 }
 
 func TestProxyRetryReplaysClonedRequestBody(t *testing.T) {
-	e := echo.New()
-	target, err := url.Parse("http://upstream.example.test")
-	require.NoError(t, err)
-	original := &proxyBodyCloseCounter{Reader: strings.NewReader("payload")}
-	bodies := []*proxyBodyCloseCounter{original}
-	req := httptest.NewRequest(http.MethodPost, "http://proxy.example.test/", nil)
-	// Non-comparable implementations are valid io.ReadClosers too.
-	req.Body = proxyUncomparableBody{ReadCloser: original}
-	req.ContentLength = int64(len("payload"))
-	req.GetBody = func() (io.ReadCloser, error) {
-		body := &proxyBodyCloseCounter{Reader: strings.NewReader("payload")}
-		bodies = append(bodies, body)
-		return proxyUncomparableBody{ReadCloser: body}, nil
-	}
-	attempts := 0
-	balancer := &proxyBodyReplacingBalancer{
-		ProxyBalancer: NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
-		beforeNext: func(c *echo.Context) {
-			c.SetRequest(c.Request().WithContext(context.WithValue(c.Request().Context(), testContextKey("attempt"), attempts)))
-		},
-	}
-	transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
-		defer func() { _ = r.Body.Close() }()
-		attempts++
-		b, readErr := io.ReadAll(r.Body)
-		require.NoError(t, readErr)
-		require.Equal(t, "payload", string(b))
-		if attempts < 3 {
-			return nil, errors.New("temporary transport failure")
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
-	})
-	handler := ProxyWithConfig(ProxyConfig{Balancer: balancer, RetryCount: 2, Transport: transport})(func(*echo.Context) error { return nil })
-	require.NoError(t, handler(e.NewContext(req, httptest.NewRecorder())))
-	require.Equal(t, 3, attempts)
-	require.Len(t, bodies, 3)
-	require.LessOrEqual(t, original.closes, 1)
-	for _, body := range bodies[1:] {
-		require.Equal(t, 1, body.closes)
+	for _, tc := range []struct {
+		name        string
+		retainFirst bool
+	}{
+		{name: "clone current request"},
+		{name: "clone retained request", retainFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			target, err := url.Parse("http://upstream.example.test")
+			require.NoError(t, err)
+			original := &proxyBodyCloseCounter{Reader: strings.NewReader("payload")}
+			bodies := []*proxyBodyCloseCounter{original}
+			req := httptest.NewRequest(http.MethodPost, "http://proxy.example.test/", nil)
+			// Non-comparable implementations are valid io.ReadClosers too.
+			req.Body = proxyUncomparableBody{ReadCloser: original}
+			req.ContentLength = int64(len("payload"))
+			req.GetBody = func() (io.ReadCloser, error) {
+				body := &proxyBodyCloseCounter{Reader: strings.NewReader("payload")}
+				bodies = append(bodies, body)
+				return proxyUncomparableBody{ReadCloser: body}, nil
+			}
+			attempts := 0
+			var first *http.Request
+			balancer := &proxyBodyReplacingBalancer{
+				ProxyBalancer: NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
+				beforeNext: func(c *echo.Context) {
+					r := c.Request()
+					if first == nil {
+						first = r
+					}
+					if tc.retainFirst {
+						r = first
+					}
+					c.SetRequest(r.Clone(context.WithValue(r.Context(), testContextKey("attempt"), attempts)))
+				},
+			}
+			transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+				defer func() { _ = r.Body.Close() }()
+				attempts++
+				b, readErr := io.ReadAll(r.Body)
+				require.NoError(t, readErr)
+				require.Equal(t, "payload", string(b), "attempt %d", attempts)
+				if attempts < 3 {
+					return nil, errors.New("temporary transport failure")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
+			})
+			handler := ProxyWithConfig(ProxyConfig{Balancer: balancer, RetryCount: 2, Transport: transport})(func(*echo.Context) error { return nil })
+			require.NoError(t, handler(e.NewContext(req, httptest.NewRecorder())))
+			require.Equal(t, 3, attempts)
+			require.Len(t, bodies, 3)
+			require.LessOrEqual(t, original.closes, 1)
+			for _, body := range bodies[1:] {
+				require.Equal(t, 1, body.closes)
+			}
+		})
 	}
 }
 
