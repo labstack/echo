@@ -4,7 +4,6 @@ Open source projects that run on Echo. Each entry links to public source code th
 
 | Organization | Project | What runs on Echo |
 | --- | --- | --- |
-| Beam | [Beta9](https://github.com/beam-cloud/beta9) | API and gateway |
 | Bluesky | [indigo](https://github.com/bluesky-social/indigo) | AT Protocol Relay and network services |
 | Bluesky | [social-app](https://github.com/bluesky-social/social-app/tree/main/bskyweb) | bskyweb, the bsky.app web server |
 | Bytebase | [Bytebase](https://github.com/bytebase/bytebase) | Backend server and API |
@@ -34,7 +33,6 @@ Open source projects that run on Echo. Each entry links to public source code th
 | NVIDIA | [Infra Controller](https://github.com/dsx-ai-factory/infra-controller) | REST API |
 | OpenEverest | [OpenEverest](https://github.com/openeverest/openeverest) | API server |
 | Openlane | [Openlane](https://github.com/theopenlane/core) | API server |
-| Pantacor | [Pantacor Hub](https://github.com/pantacor/pantahub-base) | Hub API |
 | Philips | [Terraform Registry](https://github.com/philips-labs/terraform-registry) | Terraform registry server |
 | Platform Engineering Labs | [formae](https://github.com/platform-engineering-labs/formae) | API server |
 | PostHog | [PostHog](https://github.com/PostHog/posthog) | Livestream service |
