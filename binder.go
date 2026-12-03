@@ -169,7 +169,8 @@ func FormFieldBinder(c *Context) *ValueBinder {
 	vb := &ValueBinder{
 		failFast: true,
 		ValueFunc: func(sourceParam string) string {
-			return c.Request().FormValue(sourceParam)
+			values, _ := c.FormValues()
+			return values.Get(sourceParam)
 		},
 		ErrorFunc: NewBindingError,
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -377,7 +378,8 @@ func (c *Context) QueryString() string {
 
 // FormValue returns the form field value for the provided name.
 func (c *Context) FormValue(name string) string {
-	return c.request.FormValue(name)
+	values, _ := c.FormValues()
+	return values.Get(name)
 }
 
 // FormValueOr returns the form field value or default value for the provided name.
@@ -392,7 +394,8 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	if strings.HasPrefix(c.request.Header.Get(HeaderContentType), MIMEMultipartForm) {
+	mediaType, _, err := mime.ParseMediaType(c.request.Header.Get(HeaderContentType))
+	if err == nil && mediaType == MIMEMultipartForm {
 		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
 			return nil, err
 		}
@@ -406,6 +409,9 @@ func (c *Context) FormValues() (url.Values, error) {
 
 // FormFile returns the multipart form file for the provided name.
 func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
+	if _, err := c.MultipartForm(); err != nil {
+		return nil, err
+	}
 	f, fh, err := c.request.FormFile(name)
 	if err != nil {
 		return nil, err
