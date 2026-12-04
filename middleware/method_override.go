@@ -101,7 +101,8 @@ func MethodFromHeader(header string) MethodOverrideGetter {
 // form parameter.
 func MethodFromForm(param string) MethodOverrideGetter {
 	return func(c *echo.Context) string {
-		return c.FormValue(param)
+		values, _ := c.FormValues()
+		return values.Get(param)
 	}
 }
 
