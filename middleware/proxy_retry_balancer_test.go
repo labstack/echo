@@ -144,6 +144,76 @@ func TestProxyRetryReplaysClonedRequestBody(t *testing.T) {
 	}
 }
 
+func TestProxyRetryDoesNotReopenBalancerBody(t *testing.T) {
+	e := echo.New()
+	target, err := url.Parse("http://upstream.example.test")
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "http://proxy.example.test/", strings.NewReader("request"))
+	replacements := &proxyBodyCloseCounter{Reader: strings.NewReader("replacement")}
+	getBodyCalls := 0
+	req.GetBody = func() (io.ReadCloser, error) {
+		getBodyCalls++
+		return nil, errors.New("callback belongs to the input body")
+	}
+	attempts := 0
+	balancer := &proxyBodyReplacingBalancer{
+		ProxyBalancer: NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
+		beforeNext: func(c *echo.Context) {
+			if attempts == 0 {
+				replacement := c.Request().Clone(c.Request().Context())
+				replacement.Body = replacements
+				replacement.ContentLength = int64(replacements.Len())
+				c.SetRequest(replacement)
+			}
+		},
+	}
+	transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+		defer func() { _ = r.Body.Close() }()
+		attempts++
+		if attempts == 1 {
+			payload, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Equal(t, "replacement", string(payload))
+			return nil, errors.New("temporary transport failure")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	handler := ProxyWithConfig(ProxyConfig{Balancer: balancer, RetryCount: 1, Transport: transport})(func(*echo.Context) error { return nil })
+
+	assert.NoError(t, handler(e.NewContext(req, httptest.NewRecorder())))
+	assert.Equal(t, 2, attempts)
+	assert.Zero(t, getBodyCalls)
+	assert.Equal(t, 1, replacements.closes)
+}
+
+func TestProxyRetryDoesNotReopenZeroLengthBody(t *testing.T) {
+	e := echo.New()
+	target, err := url.Parse("http://upstream.example.test")
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "http://proxy.example.test/", nil)
+	req.Body = io.NopCloser(strings.NewReader(""))
+	getBodyCalls := 0
+	req.GetBody = func() (io.ReadCloser, error) {
+		getBodyCalls++
+		return nil, errors.New("empty body does not need reopening")
+	}
+	attempts := 0
+	transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		require.True(t, r.Body == nil || r.Body == http.NoBody)
+		if attempts == 1 {
+			return nil, errors.New("temporary transport failure")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	balancer := NewRoundRobinBalancer([]*ProxyTarget{{URL: target}})
+	handler := ProxyWithConfig(ProxyConfig{Balancer: balancer, RetryCount: 1, Transport: transport})(func(*echo.Context) error { return nil })
+
+	assert.NoError(t, handler(e.NewContext(req, httptest.NewRecorder())))
+	assert.Equal(t, 2, attempts)
+	assert.Zero(t, getBodyCalls)
+}
+
 type proxyBodyCloseCounter struct {
 	*strings.Reader
 	closes int

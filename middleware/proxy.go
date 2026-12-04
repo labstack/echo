@@ -314,11 +314,12 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 
 			retries := config.RetryCount
 			var incomingBody *proxyRetryBody
+			reopenIncoming := req.GetBody
 			if retries > 0 && req.Body != nil && req.Body != http.NoBody {
 				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
 				req.Body = incomingBody
 			}
-			forwardedBodies := make(map[*proxyRetryBody]struct{})
+			forwardedReplayableBodies := make(map[*proxyRetryBody]struct{})
 			for {
 				tgt, err := config.Balancer.Next(c)
 				if err != nil {
@@ -340,10 +341,13 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
-				// A balancer can clone an earlier request and reuse its consumed body.
+				// Clones may retain a previously forwarded body. Only the incoming
+				// body and copies made by its own callback can be replayed this way.
 				body, _ := req.Body.(*proxyRetryBody)
-				if _, sent := forwardedBodies[body]; sent && req.GetBody != nil {
-					body, bodyErr := req.GetBody()
+				_, sent := forwardedReplayableBodies[body]
+				replaying := sent && req.ContentLength != 0
+				if replaying {
+					body, bodyErr := reopenIncoming()
 					if bodyErr != nil {
 						return config.ErrorHandler(c, bodyErr)
 					}
@@ -356,7 +360,10 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
 						req.Body = forwardedBody
 					}
-					forwardedBodies[forwardedBody] = struct{}{}
+					// ReverseProxy drops the body completely when ContentLength is zero.
+					if req.ContentLength != 0 && reopenIncoming != nil && (forwardedBody == incomingBody || replaying) {
+						forwardedReplayableBodies[forwardedBody] = struct{}{}
+					}
 				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
