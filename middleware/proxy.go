@@ -343,9 +343,10 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				req = c.Request()
 				// Clones may retain a previously forwarded body. Only the incoming
 				// body and copies made by its own callback can be replayed this way.
+				// The selected request can opt out of replay by clearing GetBody.
 				body, _ := req.Body.(*proxyRetryBody)
 				_, sent := forwardedReplayableBodies[body]
-				replaying := sent && req.ContentLength != 0
+				replaying := sent && req.GetBody != nil && req.ContentLength != 0
 				if replaying {
 					body, bodyErr := reopenIncoming()
 					if bodyErr != nil {
@@ -355,10 +356,14 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				}
 				var forwardedBody *proxyRetryBody
 				if config.RetryCount > 0 && req.Body != nil && req.Body != http.NoBody {
-					forwardedBody = incomingBody
-					if req.Body != incomingBody {
+					forwardedBody, _ = req.Body.(*proxyRetryBody)
+					if forwardedBody == nil {
 						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
 						req.Body = forwardedBody
+						if req.ContentLength == 0 {
+							// An omitted body can still be sent by a later selection.
+							defer forwardedBody.Close()
+						}
 					}
 					// ReverseProxy drops the body completely when ContentLength is zero.
 					if req.ContentLength != 0 && reopenIncoming != nil && (forwardedBody == incomingBody || replaying) {
@@ -369,7 +374,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
 				func() {
 					// The server owns the incoming body; the proxy owns reconstructed and balancer-supplied bodies.
-					if forwardedBody != nil && forwardedBody != incomingBody {
+					if forwardedBody != nil && forwardedBody != incomingBody && req.ContentLength != 0 {
 						defer forwardedBody.Close()
 					}
 					proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
