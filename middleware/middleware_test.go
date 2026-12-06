@@ -73,11 +73,11 @@ func TestRewriteURL(t *testing.T) {
 		},
 	}
 
-	rules := map[*regexp.Regexp]string{
+	rules := compileRewriteRules(map[*regexp.Regexp]string{
 		regexp.MustCompile("^/old$"):                      "/new",
 		regexp.MustCompile("^/users/(.*?)/orders/(.*?)$"): "/user/$1/order/$2",
 		regexp.MustCompile("^/static$"):                   "/static/path?role=AUTHOR&limit=1000",
-	}
+	})
 
 	for _, tc := range testCases {
 		t.Run(tc.whenURL, func(t *testing.T) {

@@ -18,6 +18,10 @@ type RewriteConfig struct {
 
 	// Rules defines the URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
+	//
+	// When several rules match the same request, the most specific one wins: the longer pattern first, and the
+	// pattern text breaks a tie, so the same request is always rewritten the same way.
+	//
 	// Example:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",
@@ -64,13 +68,15 @@ func (config RewriteConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 	}
 	maps.Copy(config.RegexRules, rewriteRulesRegex(config.Rules))
 
+	rules := compileRewriteRules(config.RegexRules)
+
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) (err error) {
 			if config.Skipper(c) {
 				return next(c)
 			}
 
-			if err := rewriteURL(config.RegexRules, c.Request(), isRouted(c)); err != nil {
+			if err := rewriteURL(rules, c.Request(), isRouted(c)); err != nil {
 				return err
 			}
 			return next(c)

@@ -66,6 +66,9 @@ type ProxyConfig struct {
 	// "/api/*":            "/$1",
 	// "/js/*":             "/public/javascripts/$1",
 	// "/users/*/orders/*": "/user/$1/order/$2",
+	//
+	// When several rules match the same request, the most specific one wins: the longer pattern first, and the
+	// pattern text breaks a tie, so the same request is always forwarded the same way.
 	Rewrite map[string]string
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
@@ -276,6 +279,8 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 		maps.Copy(config.RegexRewrite, rewriteRulesRegex(config.Rewrite))
 	}
 
+	rules := compileRewriteRules(config.RegexRewrite)
+
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) (err error) {
 			if config.Skipper(c) {
@@ -291,7 +296,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if routed && hasDotSegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
-			if err := rewriteURL(config.RegexRewrite, req, routed); err != nil {
+			if err := rewriteURL(rules, req, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 
