@@ -315,3 +315,27 @@ func TestEchoRewriteReplacementEscaping(t *testing.T) {
 		})
 	}
 }
+
+// TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
+// request, the most specific (longest pattern) rule always wins, on every request. Before the
+// rules were evaluated in a fixed order, ranging over the rules map made identical requests
+// rewrite to different paths at random (see #3267).
+func TestRewriteOverlappingRulesDeterministicOrder(t *testing.T) {
+	e := echo.New()
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		Rules: map[string]string{
+			"/api/*":    "/$1",
+			"/api/v1/*": "/v2/$1",
+		},
+	}))
+	e.GET("/*", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "ok")
+	})
+
+	for i := 0; i < 200; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		assert.Equal(t, "/v2/users", req.URL.Path)
+	}
+}

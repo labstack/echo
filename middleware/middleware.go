@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -49,14 +50,39 @@ func rewriteRulesRegex(rewrite map[string]string) map[*regexp.Regexp]string {
 	return rulesRegex
 }
 
-// rewriteURL rewrites req.URL with the first matching rule.
+// rewriteRule is a single compiled rewrite rule: the pattern to match and the target to rewrite to.
+type rewriteRule struct {
+	re *regexp.Regexp
+	to string
+}
+
+// orderedRewriteRules compiles a set of rewrite rules into their evaluation order: the longest pattern
+// (most specific) first, with the pattern string as the tie-breaker. The order has to be deterministic,
+// as ranging over the rules map directly would evaluate the rules in a random order and overlapping
+// rules could then rewrite identical requests to different paths.
+func orderedRewriteRules(rules map[*regexp.Regexp]string) []rewriteRule {
+	ordered := make([]rewriteRule, 0, len(rules))
+	for re, to := range rules {
+		ordered = append(ordered, rewriteRule{re: re, to: to})
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i].re.String(), ordered[j].re.String()
+		if len(a) != len(b) {
+			return len(a) > len(b)
+		}
+		return a < b
+	})
+	return ordered
+}
+
+// rewriteURL rewrites req.URL with the first matching rule in the given order (see orderedRewriteRules).
 //
 // With routed set (the router has already chosen a route), the target is applied as a literal path and query
 // instead of being resolved with req.URL.Parse, and a target with a "." or ".." segment or a leading "//" is rejected.
 // Resolving those after routing would move the request to a path that the router never matched, for example from an
 // unprotected /api/* route to a protected /api/admin group (GHSA-w5j2-g3fc-pwr6).
-func rewriteURL(rewriteRegex map[*regexp.Regexp]string, req *http.Request, routed bool) error {
-	if len(rewriteRegex) == 0 {
+func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) error {
+	if len(rewriteRules) == 0 {
 		return nil
 	}
 
@@ -76,12 +102,12 @@ func rewriteURL(rewriteRegex map[*regexp.Regexp]string, req *http.Request, route
 		}
 	}
 
-	for k, v := range rewriteRegex {
-		if replacer := captureTokens(k, rawURI); replacer != nil {
+	for _, rule := range rewriteRules {
+		if replacer := captureTokens(rule.re, rawURI); replacer != nil {
 			if routed {
-				return setRewriteTargetLiterally(req, replacer.Replace(v))
+				return setRewriteTargetLiterally(req, replacer.Replace(rule.to))
 			}
-			url, err := req.URL.Parse(replacer.Replace(v))
+			url, err := req.URL.Parse(replacer.Replace(rule.to))
 			if err != nil {
 				return err
 			}

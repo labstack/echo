@@ -61,6 +61,8 @@ type ProxyConfig struct {
 
 	// Rewrite defines URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, the rule with the longest pattern wins; ties are broken
+	// by the pattern string, so the outcome does not depend on map iteration order.
 	// Examples:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",
@@ -70,6 +72,8 @@ type ProxyConfig struct {
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
 	// Every capture group in the values can be retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, the rule with the longest pattern wins; ties are broken
+	// by the pattern string, so the outcome does not depend on map iteration order.
 	// Example:
 	// "^/old/[0.9]+/":     "/new",
 	// "^/api/.+?/(.*)":    "/v2/$1",
@@ -275,6 +279,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 		}
 		maps.Copy(config.RegexRewrite, rewriteRulesRegex(config.Rewrite))
 	}
+	rewriteRules := orderedRewriteRules(config.RegexRewrite)
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) (err error) {
@@ -291,7 +296,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if routed && hasDotSegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
-			if err := rewriteURL(config.RegexRewrite, req, routed); err != nil {
+			if err := rewriteURL(rewriteRules, req, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 
