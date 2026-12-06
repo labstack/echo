@@ -57,9 +57,9 @@ type rewriteRule struct {
 	to string
 }
 
-// compileRewriteRules turns the configured rule maps into the ordered list rewriteURL applies. The most specific
-// pattern goes first: the longer pattern wins, and the pattern text breaks a tie, so the order never depends on map
-// iteration.
+// compileRewriteRules turns the configured rule maps into the ordered list rewriteURL applies. The longer compiled
+// pattern goes first, which puts the more specific rule ahead of the broader one, and the pattern text, then the
+// target, breaks a tie: the order is a total order, so it never depends on map iteration.
 func compileRewriteRules(ruleMaps ...map[*regexp.Regexp]string) []rewriteRule {
 	var rules []rewriteRule
 	for _, ruleMap := range ruleMaps {
@@ -72,7 +72,10 @@ func compileRewriteRules(ruleMaps ...map[*regexp.Regexp]string) []rewriteRule {
 		if len(pi) != len(pj) {
 			return len(pi) > len(pj)
 		}
-		return pi < pj
+		if pi != pj {
+			return pi < pj
+		}
+		return rules[i].to < rules[j].to
 	})
 	return rules
 }

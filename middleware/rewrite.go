@@ -19,8 +19,9 @@ type RewriteConfig struct {
 	// Rules defines the URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
 	//
-	// When several rules match the same request, the most specific one wins: the longer pattern first, and the
-	// pattern text breaks a tie, so the same request is always rewritten the same way.
+	// When several rules match the same request, the first one in a fixed order wins: the longer compiled pattern
+	// first, which puts the more specific rule ahead of the broader one, with the pattern text and then the target
+	// breaking a tie. The same request is therefore always rewritten the same way.
 	//
 	// Example:
 	// "/old":              "/new",

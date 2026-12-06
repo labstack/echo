@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -70,4 +71,20 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	u, err := url.Parse(raw)
 	assert.NoError(t, err)
 	return u
+}
+
+// Rules whose compiled patterns are identical are still applied in the same order on every build.
+func TestCompileRewriteRulesIsFullyDeterministic(t *testing.T) {
+	ruleMaps := []map[*regexp.Regexp]string{
+		{
+			regexp.MustCompile("^/same$"): "/first",
+			regexp.MustCompile("^/same$"): "/second",
+		},
+	}
+
+	first := compileRewriteRules(ruleMaps...)
+	assert.Len(t, first, 2)
+	for range 100 {
+		assert.Equal(t, first, compileRewriteRules(ruleMaps...))
+	}
 }
