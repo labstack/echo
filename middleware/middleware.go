@@ -58,8 +58,9 @@ type rewriteRule struct {
 }
 
 // compileRewriteRules turns the configured rule maps into the ordered list rewriteURL applies. The longer compiled
-// pattern goes first, which puts the more specific rule ahead of the broader one, and the pattern text, then the
-// target, breaks a tie: the order is a total order, so it never depends on map iteration.
+// pattern goes first, then the pattern text, then the target, so the order is a total order and never depends on map
+// iteration. Length is not the same as specificity in every case: "/users/*" compiles to "/users/(.*?)$" and
+// "/users/admin" to "/users/admin$", both 13 bytes, and the text order puts the wildcard first.
 func compileRewriteRules(ruleMaps ...map[*regexp.Regexp]string) []rewriteRule {
 	var rules []rewriteRule
 	for _, ruleMap := range ruleMaps {

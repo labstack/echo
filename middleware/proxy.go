@@ -67,9 +67,10 @@ type ProxyConfig struct {
 	// "/js/*":             "/public/javascripts/$1",
 	// "/users/*/orders/*": "/user/$1/order/$2",
 	//
-	// When several rules match the same request, the first one in a fixed order wins: the longer compiled pattern
-	// first, which puts the more specific rule ahead of the broader one, with the pattern text and then the target
-	// breaking a tie. The same request is therefore always forwarded the same way.
+	// When several rules match the same request, the first rule in a fixed order wins: the longer compiled pattern
+	// first, then the pattern text, then the target. The same request is therefore always forwarded the same way.
+	// The order is stable but it does not rank rules by specificity: "/users/*" and "/users/admin" compile to
+	// patterns of the same length, and the text order puts the wildcard first.
 	Rewrite map[string]string
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures

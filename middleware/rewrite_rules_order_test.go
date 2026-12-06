@@ -88,3 +88,33 @@ func TestCompileRewriteRulesIsFullyDeterministic(t *testing.T) {
 		assert.Equal(t, first, compileRewriteRules(ruleMaps...))
 	}
 }
+
+// Patterns of equal compiled length are ordered by their text, and the order is the same in every middleware
+// instance. It is a stable order, not a specificity ranking: the wildcard sorts before the literal here, and the
+// doc comment on RewriteConfig.Rules says so.
+func TestRewriteEqualLengthPatternsOrderByPatternText(t *testing.T) {
+	build := func() *echo.Echo {
+		e := echo.New()
+		e.Pre(RewriteWithConfig(RewriteConfig{
+			Rules: map[string]string{
+				"/users/admin": "/admin",
+				"/users/*":     "/wild/$1",
+			},
+		}))
+		return e
+	}
+
+	seen := map[string]int{}
+	for range 5 {
+		e := build()
+		for range 20 {
+			req := httptest.NewRequest(http.MethodGet, "/users/admin", nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			seen[req.URL.Path]++
+		}
+	}
+
+	assert.Len(t, seen, 1, "GET /users/admin was rewritten to different paths: %v", seen)
+	assert.Contains(t, seen, "/wild/admin")
+}
