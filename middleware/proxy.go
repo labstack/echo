@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math/rand"
 	"net"
 	"net/http"
@@ -61,6 +60,9 @@ type ProxyConfig struct {
 
 	// Rewrite defines URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, a rule without wildcards wins over a wildcard rule and
+	// otherwise the rule with the longest literal pattern wins; remaining ties are broken
+	// deterministically, so the outcome does not depend on map iteration order.
 	// Examples:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",
@@ -70,6 +72,8 @@ type ProxyConfig struct {
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
 	// Every capture group in the values can be retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, the rule with the longest pattern wins; remaining ties are
+	// broken deterministically, so the outcome does not depend on map iteration order.
 	// Example:
 	// "^/old/[0.9]+/":     "/new",
 	// "^/api/.+?/(.*)":    "/v2/$1",
@@ -269,11 +273,9 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 		}
 	}
 
-	if config.Rewrite != nil {
-		if config.RegexRewrite == nil {
-			config.RegexRewrite = make(map[*regexp.Regexp]string)
-		}
-		maps.Copy(config.RegexRewrite, rewriteRulesRegex(config.Rewrite))
+	var rewriteRules []rewriteRule
+	if config.Rewrite != nil || config.RegexRewrite != nil {
+		rewriteRules = orderedRewriteRules(append(plainRewriteRules(config.Rewrite), regexRewriteRules(config.RegexRewrite)...))
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -291,7 +293,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if routed && hasDotSegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
-			if err := rewriteURL(config.RegexRewrite, req, routed); err != nil {
+			if err := rewriteURL(rewriteRules, req, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 

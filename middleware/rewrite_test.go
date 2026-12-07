@@ -315,3 +315,59 @@ func TestEchoRewriteReplacementEscaping(t *testing.T) {
 		})
 	}
 }
+
+// TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
+// request, the most specific rule always wins, on every request. Before the rules were evaluated
+// in a fixed order, ranging over the rules map made identical requests rewrite to different paths
+// at random (see #3267). The /api/users case is the regression case for ordering by the compiled
+// pattern: "/api/*" and "/api/users" compile to patterns of equal length, so the configured
+// pattern has to decide, and the exact rule must win over the wildcard.
+func TestRewriteOverlappingRulesDeterministicOrder(t *testing.T) {
+	e := echo.New()
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		Rules: map[string]string{
+			"/api/*":     "/wild/$1",
+			"/api/users": "/exact-users",
+			"/api/v1/*":  "/v2/$1",
+		},
+	}))
+	e.GET("/*", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "ok")
+	})
+
+	for i := 0; i < 200; i++ {
+		for path, expected := range map[string]string{
+			"/api/users":    "/exact-users",
+			"/api/v1/users": "/v2/users",
+			"/api/other":    "/wild/other",
+		} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			assert.Equal(t, expected, req.URL.Path)
+		}
+	}
+}
+
+// TestRewriteIdenticalRegexPatternsDeterministicOrder asserts that two distinct RegexRules
+// entries with identical patterns but different targets still resolve deterministically: the
+// lexicographically smaller target wins on every request.
+func TestRewriteIdenticalRegexPatternsDeterministicOrder(t *testing.T) {
+	e := echo.New()
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		RegexRules: map[*regexp.Regexp]string{
+			regexp.MustCompile("^/api/users$"): "/z-target",
+			regexp.MustCompile("^/api/users$"): "/a-target",
+		},
+	}))
+	e.GET("/*", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "ok")
+	})
+
+	for i := 0; i < 200; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		assert.Equal(t, "/a-target", req.URL.Path)
+	}
+}

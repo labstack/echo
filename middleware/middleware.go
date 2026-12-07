@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -34,29 +35,94 @@ func captureTokens(pattern *regexp.Regexp, input string) *strings.Replacer {
 	return strings.NewReplacer(replace...)
 }
 
-func rewriteRulesRegex(rewrite map[string]string) map[*regexp.Regexp]string {
-	// Initialize
-	rulesRegex := map[*regexp.Regexp]string{}
-	for k, v := range rewrite {
-		k = regexp.QuoteMeta(k)
-		k = strings.ReplaceAll(k, `\*`, "(.*?)")
-		if strings.HasPrefix(k, `\^`) {
-			k = strings.ReplaceAll(k, `\^`, "^")
-		}
-		k = k + "$"
-		rulesRegex[regexp.MustCompile(k)] = v
+func rewriteRuleRegex(pattern string) *regexp.Regexp {
+	pattern = regexp.QuoteMeta(pattern)
+	pattern = strings.ReplaceAll(pattern, `\*`, "(.*?)")
+	if strings.HasPrefix(pattern, `\^`) {
+		pattern = strings.ReplaceAll(pattern, `\^`, "^")
 	}
-	return rulesRegex
+	return regexp.MustCompile(pattern + "$")
 }
 
-// rewriteURL rewrites req.URL with the first matching rule.
+// rewriteRule is a single compiled rewrite rule: the pattern to match and the target to rewrite to.
+// pattern is the rule as configured (the Rules key, or the RegexRules pattern), which is what the
+// evaluation order is derived from; the compiled form alone does not preserve specificity, as a
+// wildcard expands to a capture group whose length can coincide with a literal segment.
+type rewriteRule struct {
+	re       *regexp.Regexp
+	to       string
+	pattern  string
+	isRegex  bool
+	wildcard int // number of '*' wildcards in pattern; only meaningful for non-regex rules
+}
+
+func plainRewriteRules(rules map[string]string) []rewriteRule {
+	ordered := make([]rewriteRule, 0, len(rules))
+	for pattern, to := range rules {
+		ordered = append(ordered, rewriteRule{
+			re:       rewriteRuleRegex(pattern),
+			to:       to,
+			pattern:  pattern,
+			wildcard: strings.Count(pattern, "*"),
+		})
+	}
+	return ordered
+}
+
+func regexRewriteRules(rules map[*regexp.Regexp]string) []rewriteRule {
+	ordered := make([]rewriteRule, 0, len(rules))
+	for re, to := range rules {
+		ordered = append(ordered, rewriteRule{
+			re:      re,
+			to:      to,
+			pattern: re.String(),
+			isRegex: true,
+		})
+	}
+	return ordered
+}
+
+// orderedRewriteRules sorts rules into their evaluation order, most specific first. Plain rules
+// without wildcards sort before plain wildcard rules; otherwise the rule with the longest literal
+// part of its configured pattern wins. Remaining ties are broken by the configured pattern, the
+// compiled pattern, and the target, so the order is fully deterministic, including for distinct
+// rules that compile to the same pattern. The order has to be deterministic, as ranging over the
+// rules map directly would evaluate the rules in a random order and overlapping rules could then
+// rewrite identical requests to different paths.
+func orderedRewriteRules(rules []rewriteRule) []rewriteRule {
+	literalLen := func(rule rewriteRule) int {
+		if rule.isRegex {
+			return len(rule.pattern)
+		}
+		return len(rule.pattern) - rule.wildcard
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if !a.isRegex && !b.isRegex && a.wildcard != b.wildcard {
+			return a.wildcard < b.wildcard
+		}
+		if la, lb := literalLen(a), literalLen(b); la != lb {
+			return la > lb
+		}
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		if ra, rb := a.re.String(), b.re.String(); ra != rb {
+			return ra < rb
+		}
+		return a.to < b.to
+	})
+	return rules
+}
+
+// rewriteURL rewrites req.URL with the first matching rule in the given order (see orderedRewriteRules).
 //
 // With routed set (the router has already chosen a route), the target is applied as a literal path and query
 // instead of being resolved with req.URL.Parse, and a target with a "." or ".." segment or a leading "//" is rejected.
 // Resolving those after routing would move the request to a path that the router never matched, for example from an
 // unprotected /api/* route to a protected /api/admin group (GHSA-w5j2-g3fc-pwr6).
-func rewriteURL(rewriteRegex map[*regexp.Regexp]string, req *http.Request, routed bool) error {
-	if len(rewriteRegex) == 0 {
+func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) error {
+	if len(rewriteRules) == 0 {
 		return nil
 	}
 
@@ -76,12 +142,12 @@ func rewriteURL(rewriteRegex map[*regexp.Regexp]string, req *http.Request, route
 		}
 	}
 
-	for k, v := range rewriteRegex {
-		if replacer := captureTokens(k, rawURI); replacer != nil {
+	for _, rule := range rewriteRules {
+		if replacer := captureTokens(rule.re, rawURI); replacer != nil {
 			if routed {
-				return setRewriteTargetLiterally(req, replacer.Replace(v))
+				return setRewriteTargetLiterally(req, replacer.Replace(rule.to))
 			}
-			url, err := req.URL.Parse(replacer.Replace(v))
+			url, err := req.URL.Parse(replacer.Replace(rule.to))
 			if err != nil {
 				return err
 			}
