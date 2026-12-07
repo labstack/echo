@@ -35,44 +35,84 @@ func captureTokens(pattern *regexp.Regexp, input string) *strings.Replacer {
 	return strings.NewReplacer(replace...)
 }
 
-func rewriteRulesRegex(rewrite map[string]string) map[*regexp.Regexp]string {
-	// Initialize
-	rulesRegex := map[*regexp.Regexp]string{}
-	for k, v := range rewrite {
-		k = regexp.QuoteMeta(k)
-		k = strings.ReplaceAll(k, `\*`, "(.*?)")
-		if strings.HasPrefix(k, `\^`) {
-			k = strings.ReplaceAll(k, `\^`, "^")
-		}
-		k = k + "$"
-		rulesRegex[regexp.MustCompile(k)] = v
+func rewriteRuleRegex(pattern string) *regexp.Regexp {
+	pattern = regexp.QuoteMeta(pattern)
+	pattern = strings.ReplaceAll(pattern, `\*`, "(.*?)")
+	if strings.HasPrefix(pattern, `\^`) {
+		pattern = strings.ReplaceAll(pattern, `\^`, "^")
 	}
-	return rulesRegex
+	return regexp.MustCompile(pattern + "$")
 }
 
 // rewriteRule is a single compiled rewrite rule: the pattern to match and the target to rewrite to.
+// pattern is the rule as configured (the Rules key, or the RegexRules pattern), which is what the
+// evaluation order is derived from; the compiled form alone does not preserve specificity, as a
+// wildcard expands to a capture group whose length can coincide with a literal segment.
 type rewriteRule struct {
-	re *regexp.Regexp
-	to string
+	re       *regexp.Regexp
+	to       string
+	pattern  string
+	isRegex  bool
+	wildcard int // number of '*' wildcards in pattern; only meaningful for non-regex rules
 }
 
-// orderedRewriteRules compiles a set of rewrite rules into their evaluation order: the longest pattern
-// (most specific) first, with the pattern string as the tie-breaker. The order has to be deterministic,
-// as ranging over the rules map directly would evaluate the rules in a random order and overlapping
-// rules could then rewrite identical requests to different paths.
-func orderedRewriteRules(rules map[*regexp.Regexp]string) []rewriteRule {
+func plainRewriteRules(rules map[string]string) []rewriteRule {
+	ordered := make([]rewriteRule, 0, len(rules))
+	for pattern, to := range rules {
+		ordered = append(ordered, rewriteRule{
+			re:       rewriteRuleRegex(pattern),
+			to:       to,
+			pattern:  pattern,
+			wildcard: strings.Count(pattern, "*"),
+		})
+	}
+	return ordered
+}
+
+func regexRewriteRules(rules map[*regexp.Regexp]string) []rewriteRule {
 	ordered := make([]rewriteRule, 0, len(rules))
 	for re, to := range rules {
-		ordered = append(ordered, rewriteRule{re: re, to: to})
+		ordered = append(ordered, rewriteRule{
+			re:      re,
+			to:      to,
+			pattern: re.String(),
+			isRegex: true,
+		})
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		a, b := ordered[i].re.String(), ordered[j].re.String()
-		if len(a) != len(b) {
-			return len(a) > len(b)
-		}
-		return a < b
-	})
 	return ordered
+}
+
+// orderedRewriteRules sorts rules into their evaluation order, most specific first. Plain rules
+// without wildcards sort before plain wildcard rules; otherwise the rule with the longest literal
+// part of its configured pattern wins. Remaining ties are broken by the configured pattern, the
+// compiled pattern, and the target, so the order is fully deterministic, including for distinct
+// rules that compile to the same pattern. The order has to be deterministic, as ranging over the
+// rules map directly would evaluate the rules in a random order and overlapping rules could then
+// rewrite identical requests to different paths.
+func orderedRewriteRules(rules []rewriteRule) []rewriteRule {
+	literalLen := func(rule rewriteRule) int {
+		if rule.isRegex {
+			return len(rule.pattern)
+		}
+		return len(rule.pattern) - rule.wildcard
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if !a.isRegex && !b.isRegex && a.wildcard != b.wildcard {
+			return a.wildcard < b.wildcard
+		}
+		if la, lb := literalLen(a), literalLen(b); la != lb {
+			return la > lb
+		}
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		if ra, rb := a.re.String(), b.re.String(); ra != rb {
+			return ra < rb
+		}
+		return a.to < b.to
+	})
+	return rules
 }
 
 // rewriteURL rewrites req.URL with the first matching rule in the given order (see orderedRewriteRules).
