@@ -92,6 +92,8 @@ func (sc StartConfig) StartTLS(ctx stdContext.Context, h http.Handler, certFile,
 			//NextProtos: []string{"http/1.1"}, // Disallow "h2", allow http
 		}
 	} else {
+		// Clone performs a shallow copy of slice fields (e.g. Certificates), so replace
+		// Certificates with a fresh slice below rather than appending/mutating in place.
 		sc.TLSConfig = sc.TLSConfig.Clone()
 	}
 	sc.TLSConfig.Certificates = []tls.Certificate{cer}
