@@ -104,3 +104,53 @@ func TestFormValueURLEncodedStillWorks(t *testing.T) {
 
 	assert.Equal(t, "hello", c.FormValue("name"))
 }
+
+func TestFormValueParseErrorBestEffort(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	t.Run("query survives malformed multipart body", func(t *testing.T) {
+		// Scenario B: valid URL query, malformed multipart body.
+		req := httptest.NewRequest(http.MethodPost, "/submit?name=Ernest",
+			strings.NewReader("This is not a valid multipart body"))
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		values, err := c.FormValues()
+		require.Error(t, err)
+
+		// FormValue must do best-effort lookup: query param should survive
+		// when net/http populated r.Form before the multipart body failed.
+		assert.Equal(t, "Ernest", c.FormValue("name"))
+		_ = values
+	})
+
+	t.Run("malformed everything returns empty and error", func(t *testing.T) {
+		// Scenario C: no query, malformed multipart body.
+		req := httptest.NewRequest(http.MethodPost, "/submit",
+			strings.NewReader("Definitely not multipart"))
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		assert.Equal(t, "", c.FormValue("name"))
+
+		_, err := c.FormValues()
+		require.Error(t, err)
+	})
+}
+
+func TestMultipartFormParseError(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "hello"))
+	require.NoError(t, w.Close())
+
+	// Content-Type boundary does not match the body boundary -> parse error.
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	_, err := c.MultipartForm()
+	require.Error(t, err)
+}

@@ -175,15 +175,11 @@ func FormFieldBinder(c *Context) *ValueBinder {
 		ErrorFunc: NewBindingError,
 	}
 	vb.ValuesFunc = func(sourceParam string) []string {
-		if c.Request().Form == nil {
-			// this is same as `Request().FormValue()` does internally
-			_, _ = c.MultipartForm() // we want to trigger c.request.ParseMultipartForm(c.formParseMaxMemory)
-		}
-		values, ok := c.Request().Form[sourceParam]
-		if !ok {
+		values, _ := c.FormValues()
+		if values == nil {
 			return nil
 		}
-		return values
+		return values[sourceParam]
 	}
 
 	return vb

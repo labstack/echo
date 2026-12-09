@@ -378,7 +378,13 @@ func (c *Context) QueryString() string {
 
 // FormValue returns the form field value for the provided name.
 func (c *Context) FormValue(name string) string {
+	if c.request.Form != nil {
+		return c.request.Form.Get(name)
+	}
 	values, _ := c.FormValues()
+	if values == nil {
+		values = c.request.Form
+	}
 	return values.Get(name)
 }
 
