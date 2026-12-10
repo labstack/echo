@@ -175,9 +175,11 @@ func (c *Context) Request() *http.Request {
 	return c.request
 }
 
-// SetRequest sets `*http.Request`.
+// SetRequest replaces the request and clears the cached query parameters.
+// The matched route, path and path values are unchanged.
 func (c *Context) SetRequest(r *http.Request) {
 	c.request = r
+	c.query = nil
 }
 
 // Response returns `*Response`.
