@@ -872,8 +872,11 @@ func TestContextFormValue(t *testing.T) {
 	req.Header.Add(HeaderContentType, MIMEMultipartForm)
 	c = e.NewContext(req, nil)
 	values, err = c.FormValues()
-	assert.Nil(t, values)
+	// The parse failure is reported, but values decoded before it are kept
+	// instead of discarded, matching http.Request.FormValue's best effort.
 	assert.Error(t, err)
+	assert.NotNil(t, values)
+	assert.Empty(t, values)
 }
 
 func TestContext_SetRequestQueryParams(t *testing.T) {

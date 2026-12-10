@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -385,8 +386,12 @@ func (c *Context) QueryString() string {
 }
 
 // FormValue returns the form field value for the provided name.
+//
+// Like http.Request.FormValue it is best effort: a parse error does not hide
+// values that were parsed successfully before the error was hit.
 func (c *Context) FormValue(name string) string {
-	return c.request.FormValue(name)
+	values, _ := c.FormValues()
+	return values.Get(name)
 }
 
 // FormValueOr returns the form field value or default value for the provided name.
@@ -399,22 +404,35 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 	return value
 }
 
+// isMultipartForm reports whether the request body is a multipart/form-data
+// payload. The media type is parsed instead of prefix-matched so that
+// parameters and different capitalisations (allowed by RFC 2045, and
+// normalised by mime.ParseMediaType) are recognised.
+func (c *Context) isMultipartForm() bool {
+	mediaType, _, err := mime.ParseMediaType(c.request.Header.Get(HeaderContentType))
+	return err == nil && mediaType == MIMEMultipartForm
+}
+
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	if strings.HasPrefix(c.request.Header.Get(HeaderContentType), MIMEMultipartForm) {
-		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
-			return nil, err
-		}
+	var err error
+	if c.isMultipartForm() {
+		err = c.request.ParseMultipartForm(c.formParseMaxMemory)
 	} else {
-		if err := c.request.ParseForm(); err != nil {
-			return nil, err
-		}
+		err = c.request.ParseForm()
 	}
-	return c.request.Form, nil
+	// Return whatever was parsed even when parsing reports an error, matching
+	// http.Request.FormValue, which keeps the values it managed to decode.
+	return c.request.Form, err
 }
 
 // FormFile returns the multipart form file for the provided name.
 func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
+	if c.isMultipartForm() {
+		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
+			return nil, err
+		}
+	}
 	f, fh, err := c.request.FormFile(name)
 	if err != nil {
 		return nil, err
@@ -571,6 +589,14 @@ func isValidJSONPCallback(callback string) bool {
 }
 
 // writeJSONPHeader validates the callback and writes the JSONP response headers.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 func (c *Context) writeJSONPHeader(code int, callback string) error {
 	if !isValidJSONPCallback(callback) {
 		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
@@ -585,16 +611,16 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if err = c.writeJSONPHeader(code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
 	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
+	if err = c.writeAll(jsonpClose); err != nil {
 		return
 	}
 	return
@@ -662,11 +688,10 @@ func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
 	if _, err = c.response.Write(jsonpOpen); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(b); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
-	return
+	return c.writeAll(jsonpClose)
 }
 
 func (c *Context) xml(code int, i any, indent string) (err error) {
@@ -676,7 +701,7 @@ func (c *Context) xml(code int, i any, indent string) (err error) {
 	if indent != "" {
 		enc.Indent("", indent)
 	}
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
 	return enc.Encode(i)
@@ -699,16 +724,14 @@ func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Blob sends a blob response with status code and content type.
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Stream sends a streaming response with status code and content type.
