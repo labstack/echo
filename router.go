@@ -328,7 +328,7 @@ func (m *routeMethods) updateAllowHeader() {
 		buf.WriteString(", ")
 		buf.WriteString(http.MethodGet)
 	}
-	if hasAnyMethod || m.head != nil {
+	if hasAnyMethod || m.head != nil || (m.get != nil && m.get.wrappedHeadHandler != nil) { // AutoHandleHEAD serves HEAD with GET
 		buf.WriteString(", ")
 		buf.WriteString(http.MethodHead)
 	}

@@ -1631,6 +1631,23 @@ func TestAutoHeadExplicitHeadTakesPrecedence(t *testing.T) {
 	assert.Equal(t, "", rec.Body.String())
 }
 
+func TestRouterAutoHandleHEAD_AllowHeader(t *testing.T) {
+	e := NewWithConfig(Config{
+		Router: NewRouter(RouterConfig{AutoHandleHEAD: true}),
+	})
+	e.GET("/users", func(c *Context) error {
+		return c.String(http.StatusOK, "users")
+	})
+
+	for _, method := range []string{http.MethodPut, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		assert.Equal(t, "OPTIONS, GET, HEAD", rec.Header().Get(HeaderAllow), method)
+	}
+}
+
 func TestRouterAutoHandleHEAD_PathParams(t *testing.T) {
 	e := NewWithConfig(Config{
 		Router: NewRouter(RouterConfig{AutoHandleHEAD: true}),
