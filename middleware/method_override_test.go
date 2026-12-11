@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"bytes"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -30,7 +31,35 @@ func TestMethodOverride(t *testing.T) {
 	assert.NoError(t, err)
 
 	assert.Equal(t, http.MethodDelete, req.Method)
+}
 
+func TestMethodOverride_formParamReusesInitializedForm(t *testing.T) {
+	e := echo.New()
+	h := func(c *echo.Context) error {
+		return c.String(http.StatusOK, "test")
+	}
+
+	m, err := MethodOverrideConfig{Getter: MethodFromForm("_method")}.ToMiddleware()
+	assert.NoError(t, err)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	assert.NoError(t, w.WriteField("_method", http.MethodPut))
+	assert.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/?_method="+http.MethodDelete, &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	// Earlier ParseForm filled Request.Form from the query only. Like
+	// Context.FormValue, MethodFromForm must reuse that cached form
+	// instead of consuming/spooling the multipart body.
+	assert.NoError(t, req.ParseForm())
+
+	c := e.NewContext(req, httptest.NewRecorder())
+	err = m(h)(c)
+	assert.NoError(t, err)
+
+	assert.Equal(t, http.MethodDelete, req.Method)
+	assert.Nil(t, req.MultipartForm)
 }
 
 func TestMethodOverride_formParam(t *testing.T) {

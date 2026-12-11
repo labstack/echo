@@ -169,26 +169,19 @@ func FormFieldBinder(c *Context) *ValueBinder {
 	vb := &ValueBinder{
 		failFast: true,
 		ValueFunc: func(sourceParam string) string {
-			values, _ := c.FormValues()
-			if values == nil {
-				// Parsing failed; net/http may still have populated
-				// Request.Form with the values it managed to parse
-				// (e.g. from the URL query). Preserve those, matching
-				// Context.FormValue's best-effort behaviour.
-				values = c.Request().Form
-			}
-			return values.Get(sourceParam)
+			// Shared with Context.FormValue: reuse an already-initialized
+			// form, otherwise parse with FormParseMaxMemory, and preserve
+			// whatever parsed when parsing fails.
+			return c.bestEffortFormValues().Get(sourceParam)
 		},
 		ErrorFunc: NewBindingError,
 	}
 	vb.ValuesFunc = func(sourceParam string) []string {
-		values, _ := c.FormValues()
-		if values == nil {
-			// Parsing failed; preserve whatever net/http managed to
-			// parse into Request.Form (e.g. repeated query values).
-			values = c.Request().Form
-		}
-		return values[sourceParam]
+		// Same shared best-effort path as Context.FormValue (see
+		// bestEffortFormValues): cached form state is reused, otherwise
+		// the form is parsed once, and partially parsed values survive
+		// a parse failure.
+		return c.bestEffortFormValues()[sourceParam]
 	}
 
 	return vb

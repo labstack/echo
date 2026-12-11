@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -270,4 +271,119 @@ func TestFormFileMissingReturnsErrMissingFile(t *testing.T) {
 	_, err := c.FormFile("nope")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, http.ErrMissingFile), "expected http.ErrMissingFile, got %v", err)
+}
+
+// newFormMemoryLargeUploadRequest builds a multipart request with a small
+// text field and a 4 MiB file upload, so a FormParseMaxMemory below the
+// upload size must spill the file part to disk (see PR #3264).
+func newFormMemoryLargeUploadRequest(t *testing.T) *http.Request {
+	t.Helper()
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("key", "value"))
+	fw, err := w.CreateFormFile("file", "big.bin")
+	require.NoError(t, err)
+	_, err = fw.Write(bytes.Repeat([]byte("x"), 4<<20))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	t.Cleanup(func() {
+		if req.MultipartForm != nil {
+			_ = req.MultipartForm.RemoveAll()
+		}
+	})
+	return req
+}
+
+func assertSpilledToDisk(t *testing.T, fh *multipart.FileHeader) {
+	t.Helper()
+	f, err := fh.Open()
+	require.NoError(t, err)
+	defer f.Close()
+	_, isOSFile := f.(*os.File)
+	assert.True(t, isOSFile, "uploaded file buffered in memory (%T), want *os.File (disk spill)", f)
+}
+
+func TestFormValueRespectsFormParseMaxMemoryLargeUpload(t *testing.T) {
+	// 1 KiB limit vs 4 MiB upload: honoring the configured limit spills the
+	// file to disk, while net/http's 32 MiB default would keep it in RAM.
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1024})
+	req := newFormMemoryLargeUploadRequest(t)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	assert.Equal(t, "value", c.FormValue("key"))
+	require.NotNil(t, req.MultipartForm)
+	require.NotEmpty(t, req.MultipartForm.File["file"])
+	assertSpilledToDisk(t, req.MultipartForm.File["file"][0])
+}
+
+func TestFormFileRespectsFormParseMaxMemoryLargeUpload(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1024})
+	req := newFormMemoryLargeUploadRequest(t)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	fh, err := c.FormFile("file")
+	require.NoError(t, err)
+	assert.Equal(t, int64(4<<20), fh.Size)
+	assertSpilledToDisk(t, fh)
+}
+
+func TestFormValueDuplicateMultipartParams(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "Ernest"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	// Duplicate parameter names are rejected by mime.ParseMediaType on
+	// Go 1.27. The boundary must still be honored and the field found.
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	assert.Equal(t, "Ernest", c.FormValue("name"))
+}
+
+func TestFormFieldBinderReusesInitializedForm(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("id", "frombody"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/?id=5", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	// Earlier ParseForm filled Request.Form from the query only. Like
+	// Context.FormValue, the binder must reuse that cached form instead
+	// of consuming/spooling the multipart body.
+	_ = req.ParseForm()
+
+	c := e.NewContext(req, httptest.NewRecorder())
+	var id string
+	echo.FormFieldBinder(c).String("id", &id)
+	assert.Equal(t, "5", id)
+	assert.Nil(t, req.MultipartForm)
+}
+
+func TestFormFieldBinderTruncatedMultipartKeepsQueryValues(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("id", "frombody"))
+	require.NoError(t, w.Close())
+	body.Truncate(body.Len() / 2) // truncated multipart body
+
+	req := httptest.NewRequest(http.MethodPost, "/?id=5", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	var id string
+	echo.FormFieldBinder(c).String("id", &id)
+	assert.Equal(t, "5", id)
 }
