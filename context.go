@@ -347,8 +347,11 @@ func getRawQueryParam(query, name string) string {
 		if len(key) < len(name) {
 			continue
 		}
+		if seg == "" || strings.Contains(seg, ";") {
+			continue
+		}
 		k, err := url.QueryUnescape(key)
-		if err != nil || k != name || seg == "" || strings.Contains(seg, ";") {
+		if err != nil || k != name {
 			continue
 		}
 		v, err := url.QueryUnescape(value)
