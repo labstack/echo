@@ -3866,3 +3866,46 @@ func BenchmarkRouterGooglePlusAPIMisses(b *testing.B) {
 func BenchmarkRouterParamsAndAnyAPI(b *testing.B) {
 	benchmarkRouterRoutes(b, paramAndAnyAPI, paramAndAnyAPIToFind)
 }
+
+func TestDefaultRouter_DuplicateNormalizedPath(t *testing.T) {
+	t.Run("rejects duplicate route differing only by leading slash", func(t *testing.T) {
+		r := NewRouter(RouterConfig{})
+
+		_, err := r.Add(Route{Method: http.MethodGet, Path: "users", Handler: handlerFunc})
+		assert.NoError(t, err)
+
+		_, err = r.Add(Route{Method: http.MethodGet, Path: "/users", Handler: handlerFunc})
+		assert.Error(t, err)
+		if err != nil {
+			assert.Contains(t, err.Error(), "duplicate route")
+		}
+		assert.Len(t, r.Routes(), 1)
+	})
+
+	t.Run("rejects duplicate root route with empty vs slash path", func(t *testing.T) {
+		r := NewRouter(RouterConfig{})
+
+		_, err := r.Add(Route{Method: http.MethodGet, Path: "", Handler: handlerFunc})
+		assert.NoError(t, err)
+
+		_, err = r.Add(Route{Method: http.MethodGet, Path: "/", Handler: handlerFunc})
+		assert.Error(t, err)
+		if err != nil {
+			assert.Contains(t, err.Error(), "duplicate route")
+		}
+		assert.Len(t, r.Routes(), 1)
+	})
+
+	t.Run("overwriting normalized equivalent path updates existing Routes entry", func(t *testing.T) {
+		r := NewRouter(RouterConfig{AllowOverwritingRoute: true})
+
+		_, err := r.Add(Route{Method: http.MethodGet, Path: "users", Name: "first", Handler: handlerFunc})
+		assert.NoError(t, err)
+
+		_, err = r.Add(Route{Method: http.MethodGet, Path: "/users", Name: "second", Handler: handlerFunc})
+		assert.NoError(t, err)
+		if assert.Len(t, r.Routes(), 1) {
+			assert.Equal(t, "second", r.Routes()[0].Name)
+		}
+	})
+}
