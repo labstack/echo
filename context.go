@@ -82,6 +82,10 @@ type Context struct {
 	// the response at &c.dsw, and only via the nested-call guard there — aliasing it to itself (wrapping
 	// &c.dsw around &c.dsw) would make the response writer reference itself.
 	dsw delayedStatusWriter
+	// sww is reused by the JSON paths so that reporting a short write does not
+	// heap-allocate a shortWriteWriter per response. It is only ever pointed at the
+	// writer json()/jsonPBlob() installed, never at itself.
+	sww shortWriteWriter
 
 	store  map[string]any
 	echo   *Echo
@@ -151,6 +155,7 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.route = nil
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
+	c.sww = shortWriteWriter{}
 	c.path = ""
 	c.clearPathValues()
 }
@@ -570,6 +575,16 @@ func isValidJSONPCallback(callback string) bool {
 	return !atStart
 }
 
+// writeAll writes b and reports a short write as io.ErrShortWrite instead of
+// silently dropping the bytes the ResponseWriter did not accept.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 // writeJSONPHeader validates the callback and writes the JSONP response headers.
 func (c *Context) writeJSONPHeader(code int, callback string) error {
 	if !isValidJSONPCallback(callback) {
@@ -585,19 +600,36 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if err = c.writeJSONPHeader(code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
-	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
+	if err = c.serializeJSON(i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
+	if err = c.writeAll(jsonpClose); err != nil {
 		return
 	}
 	return
+}
+
+// serializeJSON runs the configured JSON serializer with the response wrapped so
+// that a write accepting fewer bytes than given with a nil error is reported as
+// io.ErrShortWrite. encoding/json discards the byte count, so without the wrapper
+// a short write truncates the response and the handler still returns nil.
+func (c *Context) serializeJSON(i any, indent string) error {
+	resp := c.Response()
+	if _, nested := resp.(*shortWriteWriter); nested {
+		c.SetResponse(&shortWriteWriter{ResponseWriter: resp})
+	} else {
+		c.sww = shortWriteWriter{ResponseWriter: resp}
+		c.SetResponse(&c.sww)
+	}
+	defer c.SetResponse(resp)
+
+	return c.echo.JSONSerializer.Serialize(c, i, indent)
 }
 
 func (c *Context) json(code int, i any, indent string) error {
@@ -608,14 +640,24 @@ func (c *Context) json(code int, i any, indent string) error {
 	// For that we need to use writer that can store the proposed status code until the first Write is called.
 	resp := c.Response()
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
-	// If we are already nested inside a delayed write (rare: a serializer or handler calling c.JSON
-	// re-entrantly), allocate a fresh writer so the outer call's writer (which is &c.dsw) is not
-	// clobbered — reusing c.dsw here would make it reference itself.
-	if _, nested := resp.(*delayedStatusWriter); nested {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
+	// If we are already nested inside a delayed or short-write wrapper (rare: a serializer or handler
+	// calling c.JSON re-entrantly), allocate a fresh writer so the outer call's writer is not clobbered
+	// — reusing c.dsw here would make it reference itself.
+	_, nestedShortWrite := resp.(*shortWriteWriter)
+	var delayed http.ResponseWriter
+	if _, nested := resp.(*delayedStatusWriter); nested || nestedShortWrite {
+		delayed = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
-		c.SetResponse(&c.dsw)
+		delayed = &c.dsw
+	}
+	// The serializer writes through the response, so a short write it ignores has to be
+	// turned into an error here; the same guard as serializeJSON, around the delayed writer.
+	if nestedShortWrite {
+		c.SetResponse(&shortWriteWriter{ResponseWriter: delayed})
+	} else {
+		c.sww = shortWriteWriter{ResponseWriter: delayed}
+		c.SetResponse(&c.sww)
 	}
 	defer c.SetResponse(resp)
 
@@ -656,17 +698,16 @@ func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
 	if err = c.writeJSONPHeader(code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(b); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
-	return
+	return c.writeAll(jsonpClose)
 }
 
 func (c *Context) xml(code int, i any, indent string) (err error) {
@@ -676,7 +717,7 @@ func (c *Context) xml(code int, i any, indent string) (err error) {
 	if indent != "" {
 		enc.Indent("", indent)
 	}
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
 	return enc.Encode(i)
@@ -696,19 +737,17 @@ func (c *Context) XMLPretty(code int, i any, indent string) (err error) {
 func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	c.writeContentType(MIMEApplicationXMLCharsetUTF8)
 	c.response.WriteHeader(code)
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Blob sends a blob response with status code and content type.
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
-	return
+	return c.writeAll(b)
 }
 
 // Stream sends a streaming response with status code and content type.

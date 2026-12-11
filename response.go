@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -171,6 +172,26 @@ func supportsFlush(rw http.ResponseWriter) bool {
 			return false
 		}
 	}
+}
+
+// shortWriteWriter reports a write that accepts fewer bytes than given and
+// returns a nil error as io.ErrShortWrite. The io.Writer contract forbids that
+// combination, but serializers such as encoding/json discard the byte count, so
+// without this wrapper such a write truncates the response silently.
+type shortWriteWriter struct {
+	http.ResponseWriter
+}
+
+func (w *shortWriteWriter) Write(data []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(data)
+	if err == nil && n < len(data) {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func (w *shortWriteWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 // delayedStatusWriter is a wrapper around http.ResponseWriter that delays writing the status code until first Write is called.
