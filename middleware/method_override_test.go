@@ -53,6 +53,28 @@ func TestMethodOverride_formParam(t *testing.T) {
 	assert.Equal(t, http.MethodDelete, req.Method)
 }
 
+func TestMethodOverride_formParamMalformedBodyKeepsQueryValue(t *testing.T) {
+	e := echo.New()
+	h := func(c *echo.Context) error {
+		return c.String(http.StatusOK, "test")
+	}
+
+	m, err := MethodOverrideConfig{Getter: MethodFromForm("_method")}.ToMiddleware()
+	assert.NoError(t, err)
+	// Malformed multipart body: parsing fails, but the _method value that
+	// net/http managed to parse from the URL query must be preserved.
+	req := httptest.NewRequest(http.MethodPost, "/?_method="+http.MethodDelete,
+		bytes.NewReader([]byte("not multipart")))
+	rec := httptest.NewRecorder()
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+	c := e.NewContext(req, rec)
+
+	err = m(h)(c)
+	assert.NoError(t, err)
+
+	assert.Equal(t, http.MethodDelete, req.Method)
+}
+
 func TestMethodOverride_queryParam(t *testing.T) {
 	e := echo.New()
 	h := func(c *echo.Context) error {

@@ -378,6 +378,12 @@ func (c *Context) QueryString() string {
 
 // FormValue returns the form field value for the provided name.
 func (c *Context) FormValue(name string) string {
+	// Match net/http Request.FormValue semantics: once the form state is
+	// initialized, reuse it instead of consuming/spooling a multipart body
+	// that has not been read yet (e.g. when called from Echo.Pre before
+	// BodyLimit can act). When nothing is parsed yet, FormValues parses
+	// with the configured FormParseMaxMemory; on error, fall back to
+	// whatever net/http managed to parse into Request.Form.
 	if c.request.Form != nil {
 		return c.request.Form.Get(name)
 	}
@@ -400,8 +406,13 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	mediaType, _, err := mime.ParseMediaType(c.request.Header.Get(HeaderContentType))
-	if err == nil && mediaType == MIMEMultipartForm {
+	// mime.ParseMediaType returns the (lower-cased) media type even when a
+	// parameter is malformed (err == mime.ErrInvalidMediaParameter), so match
+	// on the media type alone: a malformed multipart header such as
+	// "multipart/form-data; boundary" must surface a parse error from
+	// ParseMultipartForm instead of silently falling back to ParseForm.
+	mediaType, _, _ := mime.ParseMediaType(c.request.Header.Get(HeaderContentType))
+	if mediaType == MIMEMultipartForm {
 		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
 			return nil, err
 		}
@@ -415,15 +426,17 @@ func (c *Context) FormValues() (url.Values, error) {
 
 // FormFile returns the multipart form file for the provided name.
 func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
-	if _, err := c.MultipartForm(); err != nil {
-		return nil, err
-	}
-	f, fh, err := c.request.FormFile(name)
+	mf, err := c.MultipartForm()
 	if err != nil {
 		return nil, err
 	}
-	_ = f.Close()
-	return fh, nil
+	// Return the parsed FileHeader directly instead of opening the file just
+	// to discard the handle, mirroring http.Request.FormFile's missing-file
+	// semantics.
+	if mf == nil || len(mf.File[name]) == 0 {
+		return nil, http.ErrMissingFile
+	}
+	return mf.File[name][0], nil
 }
 
 // MultipartForm returns the multipart form.

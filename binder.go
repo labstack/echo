@@ -170,6 +170,13 @@ func FormFieldBinder(c *Context) *ValueBinder {
 		failFast: true,
 		ValueFunc: func(sourceParam string) string {
 			values, _ := c.FormValues()
+			if values == nil {
+				// Parsing failed; net/http may still have populated
+				// Request.Form with the values it managed to parse
+				// (e.g. from the URL query). Preserve those, matching
+				// Context.FormValue's best-effort behaviour.
+				values = c.Request().Form
+			}
 			return values.Get(sourceParam)
 		},
 		ErrorFunc: NewBindingError,
@@ -177,7 +184,9 @@ func FormFieldBinder(c *Context) *ValueBinder {
 	vb.ValuesFunc = func(sourceParam string) []string {
 		values, _ := c.FormValues()
 		if values == nil {
-			return nil
+			// Parsing failed; preserve whatever net/http managed to
+			// parse into Request.Form (e.g. repeated query values).
+			values = c.Request().Form
 		}
 		return values[sourceParam]
 	}

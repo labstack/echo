@@ -5,6 +5,7 @@ package echo_test
 
 import (
 	"bytes"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -153,4 +154,120 @@ func TestMultipartFormParseError(t *testing.T) {
 
 	_, err := c.MultipartForm()
 	require.Error(t, err)
+}
+
+func TestFormValuesMalformedMultipartHeader(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	// mime.ParseMediaType returns the media type together with
+	// ErrInvalidMediaParameter for a malformed parameter. FormValues must
+	// still take the multipart path and surface the parse error instead of
+	// silently treating the request as a plain ParseForm request.
+	for _, ct := range []string{
+		"multipart/form-data; boundary",
+		"multipart/form-data; boundary=",
+		"multipart/form-data; boundary=x; bad",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/?name=fromquery", nil)
+		req.Header.Set(echo.HeaderContentType, ct)
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		values, err := c.FormValues()
+		require.Error(t, err, "Content-Type %q", ct)
+		assert.Nil(t, values, "Content-Type %q", ct)
+	}
+}
+
+func TestFormValuePreservesParsedURLEncodedValues(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=hello&bad=%zz"))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	// net/http retains the successfully parsed fields when ParseForm fails
+	// on a later pair, so the best-effort lookup must still find "hello".
+	assert.Equal(t, "hello", c.FormValue("name"))
+}
+
+func TestFormValueFirstLookupAndRepeatedLookupAfterFailure(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	// FormValue is the first lookup (no prior FormValues call), then repeated
+	// after the failed parse: same answer both times, no panic.
+	req := httptest.NewRequest(http.MethodPost, "/submit?name=Ernest",
+		strings.NewReader("This is not a valid multipart body"))
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	assert.Equal(t, "Ernest", c.FormValue("name"))
+	assert.Equal(t, "Ernest", c.FormValue("name"))
+
+	_, err := c.FormValues()
+	require.Error(t, err)
+}
+
+func TestFormValueAfterParseFormDoesNotConsumeMultipartBody(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "frombody"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/submit?name=fromquery", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	// Simulate earlier middleware initializing form state from the query
+	// without reading the multipart body.
+	_ = req.ParseForm()
+	require.NotNil(t, req.Form)
+
+	c := e.NewContext(req, httptest.NewRecorder())
+	assert.Equal(t, "fromquery", c.FormValue("name"))
+	// net/http Request.FormValue semantics: an already-initialized Form is
+	// reused, so the multipart body must not be consumed/spooled here.
+	assert.Nil(t, req.MultipartForm)
+}
+
+func TestFormFieldBinderPreservesParsedValuesOnParseError(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	t.Run("ValueFunc keeps query value on malformed multipart body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/?name=fromquery",
+			strings.NewReader("not multipart"))
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		var name string
+		echo.FormFieldBinder(c).String("name", &name)
+		assert.Equal(t, "fromquery", name)
+	})
+
+	t.Run("ValuesFunc keeps repeated query values on malformed multipart body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/?name=A&name=B",
+			strings.NewReader("not multipart"))
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		var names []string
+		echo.FormFieldBinder(c).Strings("name", &names)
+		assert.Equal(t, []string{"A", "B"}, names)
+	})
+}
+
+func TestFormFileMissingReturnsErrMissingFile(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "hello"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	c := e.NewContext(req, httptest.NewRecorder())
+	defer cleanupFormMemoryRequest(t, c)
+
+	_, err := c.FormFile("nope")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, http.ErrMissingFile), "expected http.ErrMissingFile, got %v", err)
 }
