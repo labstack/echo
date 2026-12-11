@@ -126,6 +126,29 @@ func TestCreateExtractors(t *testing.T) {
 	}
 }
 
+func TestCreateExtractors_spacesAroundSources(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer header-token")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	extractors, err := CreateExtractors(" header : Authorization :Bearer , query:token ", 1)
+	assert.NoError(t, err)
+	if !assert.Len(t, extractors, 2) {
+		return
+	}
+
+	values, source, err := extractors[0](c)
+	assert.NoError(t, err)
+	assert.Equal(t, ExtractorSourceHeader, source)
+	assert.Equal(t, []string{"header-token"}, values) // cut-prefix "Bearer " keeps its trailing space
+
+	values, source, err = extractors[1](c)
+	assert.NoError(t, err)
+	assert.Equal(t, ExtractorSourceQuery, source)
+	assert.Equal(t, []string{"query-token"}, values)
+}
+
 func TestValuesFromHeader(t *testing.T) {
 	exampleRequest := func(req *http.Request) {
 		req.Header.Set(echo.HeaderAuthorization, "basic dXNlcjpwYXNzd29yZA==")

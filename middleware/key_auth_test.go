@@ -373,3 +373,26 @@ func TestKeyAuth_errorHandlerSwallowsError(t *testing.T) {
 	assert.True(t, handlerCalled)
 	assert.Equal(t, "public", authValue)
 }
+
+func TestKeyAuth_spaceAfterCommaInKeyLookup(t *testing.T) {
+	mw, err := KeyAuthConfig{
+		KeyLookup: "header:X-API-Key, query:api_key",
+		Validator: func(c *echo.Context, key string, source ExtractorSource) (bool, error) {
+			return key == "valid-key", nil
+		},
+	}.ToMiddleware()
+	if !assert.NoError(t, err) {
+		return
+	}
+	h := mw(func(c *echo.Context) error {
+		return c.String(http.StatusOK, "test")
+	})
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/?api_key=valid-key", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	assert.NoError(t, h(c))
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
