@@ -420,14 +420,12 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
 	// mime.ParseMediaType returns the (lower-cased) media type even when a
-	// parameter is malformed (err == mime.ErrInvalidMediaParameter), so match
-	// on the media type alone: a malformed multipart header such as
-	// "multipart/form-data; boundary" must surface a parse error instead of
-	// silently falling back to ParseForm. hasMultipartMediaType additionally
-	// covers headers ParseMediaType rejects outright (e.g. duplicate
-	// parameter names on Go 1.27, where it returns no media type at all).
-	if mediaType, _, _ := mime.ParseMediaType(c.request.Header.Get(HeaderContentType)); mediaType == MIMEMultipartForm || hasMultipartMediaType(c.request.Header.Get(HeaderContentType)) {
-		if err := c.parseMultipartForm(); err != nil {
+	// parameter is malformed (err == mime.ErrInvalidMediaParameter), and it
+	// normalizes case, so match on the media type alone: a malformed
+	// multipart header such as "multipart/form-data; boundary" must surface
+	// a parse error instead of silently falling back to ParseForm.
+	if mediaType, _, _ := mime.ParseMediaType(c.request.Header.Get(HeaderContentType)); mediaType == MIMEMultipartForm {
+		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
 			return nil, err
 		}
 	} else {
@@ -436,82 +434,6 @@ func (c *Context) FormValues() (url.Values, error) {
 		}
 	}
 	return c.request.Form, nil
-}
-
-// hasMultipartMediaType reports whether the Content-Type's media type token
-// (everything before the first ';') is multipart/form-data, ignoring case
-// and surrounding whitespace. Unlike mime.ParseMediaType it does not reject
-// malformed parameters.
-func hasMultipartMediaType(contentType string) bool {
-	token, _, _ := strings.Cut(contentType, ";")
-	return strings.EqualFold(strings.TrimSpace(token), MIMEMultipartForm)
-}
-
-// multipartBoundaryParam extracts the boundary parameter from a
-// Content-Type header without validating the other parameters, so headers
-// rejected by mime.ParseMediaType (e.g. duplicate parameter names) can
-// still be parsed the way net/http's reader accepts them.
-func multipartBoundaryParam(contentType string) string {
-	for param := range strings.SplitSeq(contentType, ";") {
-		name, value, ok := strings.Cut(param, "=")
-		if !ok {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(name), "boundary") {
-			return strings.Trim(strings.TrimSpace(value), `"`)
-		}
-	}
-	return ""
-}
-
-// parseMultipartForm parses a multipart/form-data request body using the
-// configured FormParseMaxMemory, mirroring http.Request.ParseMultipartForm.
-// Headers whose media type net/http rejects only because of malformed
-// parameters (e.g. duplicate parameter names on Go 1.27) fall back to
-// extracting the boundary tolerantly and reading the form directly.
-func (c *Context) parseMultipartForm() error {
-	if c.request.MultipartForm != nil {
-		return nil
-	}
-	contentType := c.request.Header.Get(HeaderContentType)
-	if mediaType, _, _ := mime.ParseMediaType(contentType); mediaType == MIMEMultipartForm {
-		return c.request.ParseMultipartForm(c.formParseMaxMemory)
-	}
-	if !hasMultipartMediaType(contentType) {
-		// Mirror http.Request.ParseMultipartForm: it parses the (url-encoded)
-		// form into Request.Form before reporting ErrNotMultipart. Callers
-		// such as the form extractor rely on that side effect.
-		if c.request.Form == nil {
-			_ = c.request.ParseForm()
-		}
-		return http.ErrNotMultipart
-	}
-	boundary := multipartBoundaryParam(contentType)
-	if boundary == "" {
-		return errors.New("http: no multipart boundary param in Content-Type")
-	}
-	// Populate Request.Form from the URL query first, exactly like
-	// http.Request.ParseMultipartForm does, so query values survive even
-	// if the body then fails to parse.
-	var parseFormErr error
-	if c.request.Form == nil {
-		parseFormErr = c.request.ParseForm()
-	}
-	f, err := multipart.NewReader(c.request.Body, boundary).ReadForm(c.formParseMaxMemory)
-	if err != nil {
-		return err
-	}
-	// Request.Form is guaranteed non-nil here: it was either already
-	// initialized or ParseForm above initialized it.
-	if c.request.PostForm == nil {
-		c.request.PostForm = make(url.Values)
-	}
-	for k, v := range f.Value {
-		c.request.Form[k] = append(c.request.Form[k], v...)
-		c.request.PostForm[k] = append(c.request.PostForm[k], v...)
-	}
-	c.request.MultipartForm = f
-	return parseFormErr
 }
 
 // FormFile returns the multipart form file for the provided name.
@@ -531,7 +453,7 @@ func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
 
 // MultipartForm returns the multipart form.
 func (c *Context) MultipartForm() (*multipart.Form, error) {
-	err := c.parseMultipartForm()
+	err := c.request.ParseMultipartForm(c.formParseMaxMemory)
 	return c.request.MultipartForm, err
 }
 

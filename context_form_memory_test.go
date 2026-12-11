@@ -168,7 +168,6 @@ func TestFormValuesMalformedMultipartHeader(t *testing.T) {
 		"multipart/form-data; boundary",
 		"multipart/form-data; boundary=",
 		"multipart/form-data; boundary=x; bad",
-		"multipart/form-data; a=1; a=2",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/?name=fromquery", nil)
 		req.Header.Set(echo.HeaderContentType, ct)
@@ -319,40 +318,6 @@ func TestMultipartFormRepeatedCall(t *testing.T) {
 	assert.Same(t, mf1, mf2)
 }
 
-func TestFormValuesDuplicateParamsBadBody(t *testing.T) {
-	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
-	// Duplicate parameters force the tolerant boundary path; the body then
-	// fails to parse and the error must surface.
-	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong; a=1; a=2")
-	c := e.NewContext(req, httptest.NewRecorder())
-
-	_, err := c.FormValues()
-	require.Error(t, err)
-}
-
-func TestMultipartFormDuplicateParamsNilPostForm(t *testing.T) {
-	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
-
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	require.NoError(t, w.WriteField("name", "Ernest"))
-	require.NoError(t, w.Close())
-
-	req := httptest.NewRequest(http.MethodPost, "/", &body)
-	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
-	// Form initialized but PostForm nil: the tolerant path must initialize
-	// PostForm instead of panicking on assignment to a nil map.
-	req.Form = make(map[string][]string)
-	c := e.NewContext(req, httptest.NewRecorder())
-
-	mf, err := c.MultipartForm()
-	require.NoError(t, err)
-	require.NotNil(t, mf)
-	assert.Equal(t, "Ernest", req.PostForm.Get("name"))
-	assert.Equal(t, "Ernest", req.Form.Get("name"))
-}
-
 // newFormMemoryLargeUploadRequest builds a multipart request with a small
 // text field and a 4 MiB file upload, so a FormParseMaxMemory below the
 // upload size must spill the file part to disk (see PR #3264).
@@ -409,23 +374,6 @@ func TestFormFileRespectsFormParseMaxMemoryLargeUpload(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(4<<20), fh.Size)
 	assertSpilledToDisk(t, fh)
-}
-
-func TestFormValueDuplicateMultipartParams(t *testing.T) {
-	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
-
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	require.NoError(t, w.WriteField("name", "Ernest"))
-	require.NoError(t, w.Close())
-
-	req := httptest.NewRequest(http.MethodPost, "/", &body)
-	// Duplicate parameter names are rejected by mime.ParseMediaType on
-	// Go 1.27. The boundary must still be honored and the field found.
-	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
-	c := e.NewContext(req, httptest.NewRecorder())
-
-	assert.Equal(t, "Ernest", c.FormValue("name"))
 }
 
 func TestFormFieldBinderReusesInitializedForm(t *testing.T) {
