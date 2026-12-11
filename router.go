@@ -523,7 +523,7 @@ func (r *DefaultRouter) Add(route Route) (RouteInfo, error) {
 	h := applyMiddleware(route.Handler, route.Middlewares...)
 	if !allowOverwritingRoute {
 		for _, rr := range r.routes {
-			if route.Method == rr.Method && route.Path == rr.Path {
+			if method == rr.Method && path == normalizePathSlash(rr.Path) {
 				return RouteInfo{}, newAddRouteError(route, errors.New("adding duplicate route (same method+path) is not allowed"))
 			}
 		}
@@ -592,8 +592,9 @@ func normalizePathSlash(path string) string {
 }
 
 func (r *DefaultRouter) storeRouteInfo(ri RouteInfo) {
+	normalizedPath := normalizePathSlash(ri.Path)
 	for i, rr := range r.routes {
-		if ri.Method == rr.Method && ri.Path == rr.Path {
+		if ri.Method == rr.Method && normalizedPath == normalizePathSlash(rr.Path) {
 			r.routes[i] = ri
 			return
 		}
