@@ -70,6 +70,9 @@ type ValuesExtractor func(c *echo.Context) ([]string, ExtractorSource, error)
 // Multiple sources example:
 // - "header:Authorization,header:X-Api-Key"
 //
+// Spaces around a source and its name are ignored, so "header:Authorization, query:token" works the same as
+// "header:Authorization,query:token". The `<cut-prefix>` is used as given, including its trailing space.
+//
 // limit sets the maximum amount how many lookups can be returned.
 func CreateExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 	return createExtractors(lookups, limit)
@@ -93,21 +96,24 @@ func createExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 			return nil, fmt.Errorf("extractor source for lookup could not be split into needed parts: %v", source)
 		}
 
-		switch parts[0] {
+		// A space after the comma in "header:A, query:b" would otherwise make " query" an unknown source that is
+		// skipped without an error. The cut-prefix is not trimmed, as its trailing space ("Bearer ") is significant.
+		name := strings.TrimSpace(parts[1])
+		switch strings.TrimSpace(parts[0]) {
 		case "query":
-			extractors = append(extractors, valuesFromQuery(parts[1], limit))
+			extractors = append(extractors, valuesFromQuery(name, limit))
 		case "param":
-			extractors = append(extractors, valuesFromParam(parts[1], limit))
+			extractors = append(extractors, valuesFromParam(name, limit))
 		case "cookie":
-			extractors = append(extractors, valuesFromCookie(parts[1], limit))
+			extractors = append(extractors, valuesFromCookie(name, limit))
 		case "form":
-			extractors = append(extractors, valuesFromForm(parts[1], limit))
+			extractors = append(extractors, valuesFromForm(name, limit))
 		case "header":
 			prefix := ""
 			if len(parts) > 2 {
 				prefix = parts[2]
 			}
-			extractors = append(extractors, valuesFromHeader(parts[1], prefix, limit))
+			extractors = append(extractors, valuesFromHeader(name, prefix, limit))
 		}
 	}
 	return extractors, nil
