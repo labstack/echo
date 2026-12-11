@@ -23,9 +23,13 @@ type Response struct {
 	beforeFuncs []func()
 	// afterFuncs are functions that are called just after the response is written. During every `Write` method call.
 	afterFuncs []func()
-	Status     int
-	Size       int64
-	Committed  bool
+	// writingHeader is true while WriteHeader runs the Before callbacks.
+	writingHeader bool
+	// flushPending records a Flush requested while the header was being written.
+	flushPending bool
+	Status       int
+	Size         int64
+	Committed    bool
 }
 
 // NewResponse creates a new instance of Response.
@@ -58,11 +62,24 @@ func (r *Response) WriteHeader(code int) {
 		return
 	}
 	r.Status = code
+	r.writingHeader = true
+	defer func() {
+		r.writingHeader = false
+		if !r.Committed {
+			// A failed Before callback or header write must not leave a deferred flush.
+			r.flushPending = false
+		}
+	}()
 	for _, fn := range r.beforeFuncs {
 		fn()
 	}
 	r.ResponseWriter.WriteHeader(r.Status)
 	r.Committed = true
+	r.writingHeader = false
+	if r.flushPending {
+		r.flushPending = false
+		r.Flush()
+	}
 }
 
 // Write writes the data to the connection as part of an HTTP reply.
@@ -83,8 +100,15 @@ func (r *Response) Write(b []byte) (n int, err error) {
 
 // Flush implements the http.Flusher interface to allow an HTTP handler to flush
 // buffered data to the client.
+// A Flush called from a Before callback is deferred until all callbacks have
+// run and the final response header has been written.
 // See [http.Flusher](https://golang.org/pkg/net/http/#Flusher)
 func (r *Response) Flush() {
+	if r.writingHeader {
+		// Calling WriteHeader again here would re-enter the Before callbacks.
+		r.flushPending = true
+		return
+	}
 	if !r.Committed {
 		if !supportsFlush(r.ResponseWriter) {
 			panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
@@ -93,7 +117,15 @@ func (r *Response) Flush() {
 		if r.Status == 0 {
 			r.Status = http.StatusOK
 		}
+		// WriteHeader flushes once the header is written, which also covers
+		// any Flush requested by a Before callback.
+		r.flushPending = true
 		r.WriteHeader(r.Status)
+		if !r.flushPending {
+			return
+		}
+		// The header was not committed (informational status), so flush here.
+		r.flushPending = false
 	}
 	err := http.NewResponseController(r.ResponseWriter).Flush()
 	if err != nil && errors.Is(err, http.ErrNotSupported) {
@@ -129,6 +161,8 @@ func (r *Response) reset(w http.ResponseWriter) {
 	r.Size = 0
 	r.Status = http.StatusOK
 	r.Committed = false
+	r.writingHeader = false
+	r.flushPending = false
 }
 
 // UnwrapResponse unwraps given ResponseWriter to return contexts original Echo Response. rw has to implement
