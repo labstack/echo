@@ -252,6 +252,71 @@ func TestProxyRetryHonorsBalancerReplayOptOut(t *testing.T) {
 	assert.Zero(t, getBodyCalls)
 }
 
+func TestProxyRetryUsesCurrentGetBody(t *testing.T) {
+	replayDenied := errors.New("fallback refused body replay")
+	for _, tc := range []struct {
+		name     string
+		original bool
+		bodyErr  error
+	}{
+		{name: "replacement callback", original: true},
+		{name: "replacement refuses replay", original: true, bodyErr: replayDenied},
+		{name: "callback set on retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			target, err := url.Parse("http://upstream.example.test")
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "http://proxy.example.test/", strings.NewReader("original"))
+			var originalCalls, currentCalls int
+			if tc.original {
+				req.GetBody = func() (io.ReadCloser, error) {
+					originalCalls++
+					return io.NopCloser(strings.NewReader("original")), nil
+				}
+			}
+			var payloads []string
+			balancer := &proxyBodyReplacingBalancer{
+				ProxyBalancer: NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
+				beforeNext: func(c *echo.Context) {
+					if len(payloads) == 1 {
+						next := c.Request().Clone(c.Request().Context())
+						next.GetBody = func() (io.ReadCloser, error) {
+							currentCalls++
+							if tc.bodyErr != nil {
+								return nil, tc.bodyErr
+							}
+							return io.NopCloser(strings.NewReader("fallback")), nil
+						}
+						c.SetRequest(next)
+					}
+				},
+			}
+			transport := proxyRetryBodyTransport(func(r *http.Request) (*http.Response, error) {
+				defer func() { _ = r.Body.Close() }()
+				payload, readErr := io.ReadAll(r.Body)
+				require.NoError(t, readErr)
+				payloads = append(payloads, string(payload))
+				if len(payloads) == 1 {
+					return nil, errors.New("temporary transport failure")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+			})
+			handler := ProxyWithConfig(ProxyConfig{Balancer: balancer, RetryCount: 1, Transport: transport})(func(*echo.Context) error { return nil })
+			err = handler(e.NewContext(req, httptest.NewRecorder()))
+			if tc.bodyErr != nil {
+				assert.ErrorIs(t, err, tc.bodyErr)
+				assert.Equal(t, []string{"original"}, payloads)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, []string{"original", "fallback"}, payloads)
+			}
+			assert.Zero(t, originalCalls)
+			assert.Equal(t, 1, currentCalls)
+		})
+	}
+}
+
 func TestProxyRetryKeepsOmittedBalancerBody(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

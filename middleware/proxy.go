@@ -35,6 +35,8 @@ type ProxyConfig struct {
 	// RetryCount defines the number of times a failed proxied request should be retried
 	// using the next available ProxyTarget. Defaults to 0, meaning requests are never retried.
 	// Retrying can repeat upstream side effects; use RetryFilter to select operations that are safe to retry.
+	// Replaying a consumed request body requires the application to set [http.Request.GetBody].
+	// Incoming server requests leave GetBody nil by default.
 	RetryCount int
 
 	// RetryFilter defines a function used to determine if a failed request to a
@@ -314,7 +316,6 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 
 			retries := config.RetryCount
 			var incomingBody *proxyRetryBody
-			reopenIncoming := req.GetBody
 			if retries > 0 && req.Body != nil && req.Body != http.NoBody {
 				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
 				req.Body = incomingBody
@@ -342,13 +343,13 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
 				// Clones may retain a previously forwarded body. Only the incoming
-				// body and copies made by its own callback can be replayed this way.
-				// The selected request can opt out of replay by clearing GetBody.
+				// body and copies reopened through GetBody can be replayed this way.
+				// The selected request controls replay through its current GetBody.
 				body, _ := req.Body.(*proxyRetryBody)
 				_, sent := forwardedReplayableBodies[body]
 				replaying := sent && req.GetBody != nil && req.ContentLength != 0
 				if replaying {
-					body, bodyErr := reopenIncoming()
+					body, bodyErr := req.GetBody()
 					if bodyErr != nil {
 						return config.ErrorHandler(c, bodyErr)
 					}
@@ -366,7 +367,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						}
 					}
 					// ReverseProxy drops the body completely when ContentLength is zero.
-					if req.ContentLength != 0 && reopenIncoming != nil && (forwardedBody == incomingBody || replaying) {
+					if req.ContentLength != 0 && (forwardedBody == incomingBody || replaying) {
 						forwardedReplayableBodies[forwardedBody] = struct{}{}
 					}
 				}
