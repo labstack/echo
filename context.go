@@ -666,15 +666,12 @@ func (c *Context) xml(code int, i any, indent string) error {
 	// error handler can still respond. A flush commits the XML content type
 	// with the status. A flush that already wrote keeps that response.
 	resp := c.Response()
-	if _, nested := resp.(*delayedStatusWriter); nested {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8})
-	} else {
-		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8}
-		c.SetResponse(&c.dsw)
-	}
+	// Keep the writer local to this call so nested XML calls leave it intact.
+	delayed := &delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8}
+	c.SetResponse(delayed)
 	defer c.SetResponse(resp)
 
-	out := &xmlDeclarationWriter{w: c.response}
+	out := &xmlDeclarationWriter{w: delayed}
 	enc := xml.NewEncoder(out)
 	if indent != "" {
 		enc.Indent("", indent)
