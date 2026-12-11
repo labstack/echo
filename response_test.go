@@ -507,6 +507,24 @@ func TestResponse_FlushDuringBefore(t *testing.T) {
 	}
 }
 
+func TestResponse_FlushDuringBefore_NotSupported(t *testing.T) {
+	rec := httptest.NewRecorder()
+	res := NewResponse(struct{ http.ResponseWriter }{rec}, New().Logger)
+	var recovered any
+	res.Before(func() {
+		defer func() { recovered = recover() }()
+		res.Flush()
+	})
+
+	assert.NotPanics(t, func() {
+		_, err := res.Write([]byte("body"))
+		assert.NoError(t, err)
+	})
+	assert.NotNil(t, recovered)
+	assert.True(t, res.Committed)
+	assert.Equal(t, "body", rec.Body.String())
+}
+
 type flushCountingResponseWriter struct {
 	*httptest.ResponseRecorder
 	flushes int

@@ -104,15 +104,15 @@ func (r *Response) Write(b []byte) (n int, err error) {
 // run and the final response header has been written.
 // See [http.Flusher](https://golang.org/pkg/net/http/#Flusher)
 func (r *Response) Flush() {
+	if !r.Committed && !supportsFlush(r.ResponseWriter) {
+		panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
+	}
 	if r.writingHeader {
 		// Calling WriteHeader again here would re-enter the Before callbacks.
 		r.flushPending = true
 		return
 	}
 	if !r.Committed {
-		if !supportsFlush(r.ResponseWriter) {
-			panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
-		}
 		// Flushing sends the headers, so commit them the same way Write does.
 		if r.Status == 0 {
 			r.Status = http.StatusOK
