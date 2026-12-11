@@ -709,19 +709,25 @@ func (c *Context) Stream(code int, contentType string, r io.Reader) error {
 	c.writeContentType(contentType)
 
 	writer := delayedStatusWriter{ResponseWriter: c.response, status: code}
-	_, err := io.Copy(&writer, r)
-	if !writer.committed {
-		// Send headers on an empty success, or restore them for the error handler.
-		switch {
-		case err == nil:
-			writer.WriteHeader(code)
-		case hasContentType:
+	// Restore the header for the error handler if the stream fails before writing.
+	defer func() {
+		if writer.committed {
+			return
+		}
+		if hasContentType {
 			header[HeaderContentType] = previousContentType
-		default:
+		} else {
 			header.Del(HeaderContentType)
 		}
+	}()
+
+	if _, err := io.Copy(&writer, r); err != nil {
+		return err
 	}
-	return err
+	if !writer.committed {
+		writer.WriteHeader(code)
+	}
+	return nil
 }
 
 // File sends a response with the content of the file.
