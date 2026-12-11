@@ -501,9 +501,8 @@ func (c *Context) parseMultipartForm() error {
 	if err != nil {
 		return err
 	}
-	if c.request.Form == nil {
-		c.request.Form = make(url.Values)
-	}
+	// Request.Form is guaranteed non-nil here: it was either already
+	// initialized or ParseForm above initialized it.
 	if c.request.PostForm == nil {
 		c.request.PostForm = make(url.Values)
 	}

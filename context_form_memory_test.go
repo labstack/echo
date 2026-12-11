@@ -168,6 +168,7 @@ func TestFormValuesMalformedMultipartHeader(t *testing.T) {
 		"multipart/form-data; boundary",
 		"multipart/form-data; boundary=",
 		"multipart/form-data; boundary=x; bad",
+		"multipart/form-data; a=1; a=2",
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/?name=fromquery", nil)
 		req.Header.Set(echo.HeaderContentType, ct)
@@ -271,6 +272,85 @@ func TestFormFileMissingReturnsErrMissingFile(t *testing.T) {
 	_, err := c.FormFile("nope")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, http.ErrMissingFile), "expected http.ErrMissingFile, got %v", err)
+}
+
+func TestFormFileParseError(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	_, err := c.FormFile("file")
+	require.Error(t, err)
+}
+
+func TestMultipartFormNotMultipartStillParsesForm(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+	req := httptest.NewRequest(http.MethodPost, "/?q=1", strings.NewReader("name=hello"))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	// Mirroring http.Request.ParseMultipartForm: the url-encoded form is
+	// parsed into Request.Form even though ErrNotMultipart is reported.
+	_, err := c.MultipartForm()
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, http.ErrNotMultipart), "expected ErrNotMultipart, got %v", err)
+	assert.Equal(t, "hello", req.Form.Get("name"))
+	assert.Equal(t, "1", req.Form.Get("q"))
+}
+
+func TestMultipartFormRepeatedCall(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "hello"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, w.FormDataContentType())
+	c := e.NewContext(req, httptest.NewRecorder())
+	defer cleanupFormMemoryRequest(t, c)
+
+	mf1, err := c.MultipartForm()
+	require.NoError(t, err)
+	mf2, err := c.MultipartForm()
+	require.NoError(t, err)
+	assert.Same(t, mf1, mf2)
+}
+
+func TestFormValuesDuplicateParamsBadBody(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("not multipart"))
+	// Duplicate parameters force the tolerant boundary path; the body then
+	// fails to parse and the error must surface.
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=wrong; a=1; a=2")
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	_, err := c.FormValues()
+	require.Error(t, err)
+}
+
+func TestMultipartFormDuplicateParamsNilPostForm(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	require.NoError(t, w.WriteField("name", "Ernest"))
+	require.NoError(t, w.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
+	// Form initialized but PostForm nil: the tolerant path must initialize
+	// PostForm instead of panicking on assignment to a nil map.
+	req.Form = make(map[string][]string)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	mf, err := c.MultipartForm()
+	require.NoError(t, err)
+	require.NotNil(t, mf)
+	assert.Equal(t, "Ernest", req.PostForm.Get("name"))
+	assert.Equal(t, "Ernest", req.Form.Get("name"))
 }
 
 // newFormMemoryLargeUploadRequest builds a multipart request with a small
