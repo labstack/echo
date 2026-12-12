@@ -419,28 +419,43 @@ func TestFormFieldBinderTruncatedMultipartKeepsQueryValues(t *testing.T) {
 func TestFormValuesDuplicateParamsRouting(t *testing.T) {
 	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
 
-	t.Run("POST never silently drops the body", func(t *testing.T) {
+	t.Run("POST conflicting duplicate parameters return error", func(t *testing.T) {
 		var body bytes.Buffer
 		w := multipart.NewWriter(&body)
 		require.NoError(t, w.WriteField("name", "Ernest"))
 		require.NoError(t, w.Close())
 
 		req := httptest.NewRequest(http.MethodPost, "/?name=fromquery", &body)
-		// Duplicate parameters make mime.ParseMediaType fail. Routing must be
-		// on the media-type token alone so ParseMultipartForm validates the
-		// header: Go versions whose net/http accepts the header return the
-		// body field; versions that reject it must surface the error instead
-		// of silently falling through to ParseForm with no error.
+		// Conflicting duplicate parameters ("a=1; a=2") are rejected by
+		// mime.ParseMediaType (empty media type) and by ParseMultipartForm.
+		// Routing is on the media-type token, so the error must surface
+		// instead of silently falling through to ParseForm, while the
+		// best-effort FormValue lookup keeps the query value.
 		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
 		c := e.NewContext(req, httptest.NewRecorder())
 
 		values, err := c.FormValues()
-		if err == nil {
-			assert.Equal(t, "Ernest", values.Get("name"))
-		} else {
-			assert.Nil(t, values)
-			assert.Equal(t, "fromquery", c.FormValue("name"))
-		}
+		require.Error(t, err)
+		assert.Nil(t, values)
+		assert.Equal(t, "fromquery", c.FormValue("name"))
+	})
+
+	t.Run("POST equal duplicate parameters are parsed", func(t *testing.T) {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		require.NoError(t, w.WriteField("name", "Ernest"))
+		require.NoError(t, w.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/", &body)
+		// Equal-value duplicate parameters ("a=1; a=1") are accepted by
+		// mime.ParseMediaType and net/http, so the body field is returned.
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=1")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		values, err := c.FormValues()
+		require.NoError(t, err)
+		assert.Equal(t, "Ernest", values.Get("name"))
+		assert.Equal(t, "Ernest", c.FormValue("name"))
 	})
 
 	t.Run("GET returns parse error", func(t *testing.T) {

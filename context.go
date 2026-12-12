@@ -420,10 +420,11 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 func (c *Context) FormValues() (url.Values, error) {
 	// Route on the media-type token itself (the part before the first ';'),
 	// trimmed and case-folded, and let ParseMultipartForm validate the
-	// parameters. mime.ParseMediaType rejects some headers net/http accepts
-	// (e.g. duplicate parameter names on Go 1.27, where it returns an empty
-	// media type), which would silently drop the multipart body; malformed
-	// parameters instead surface as parse errors from ParseMultipartForm.
+	// parameters. mime.ParseMediaType returns an empty media type for
+	// conflicting duplicate parameters (e.g. "a=1; a=2" on Go 1.27), which
+	// would silently drop the multipart body by falling through to
+	// ParseForm; ParseMultipartForm instead reports the header error.
+	// Equal-value duplicates (e.g. "a=1; a=1") are accepted by both.
 	mediaType, _, _ := strings.Cut(c.request.Header.Get(HeaderContentType), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), MIMEMultipartForm) {
 		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
