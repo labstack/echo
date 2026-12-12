@@ -12,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -419,12 +418,14 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	// mime.ParseMediaType returns the (lower-cased) media type even when a
-	// parameter is malformed (err == mime.ErrInvalidMediaParameter), and it
-	// normalizes case, so match on the media type alone: a malformed
-	// multipart header such as "multipart/form-data; boundary" must surface
-	// a parse error instead of silently falling back to ParseForm.
-	if mediaType, _, _ := mime.ParseMediaType(c.request.Header.Get(HeaderContentType)); mediaType == MIMEMultipartForm {
+	// Route on the media-type token itself (the part before the first ';'),
+	// trimmed and case-folded, and let ParseMultipartForm validate the
+	// parameters. mime.ParseMediaType rejects some headers net/http accepts
+	// (e.g. duplicate parameter names on Go 1.27, where it returns an empty
+	// media type), which would silently drop the multipart body; malformed
+	// parameters instead surface as parse errors from ParseMultipartForm.
+	mediaType, _, _ := strings.Cut(c.request.Header.Get(HeaderContentType), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), MIMEMultipartForm) {
 		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
 			return nil, err
 		}

@@ -415,3 +415,36 @@ func TestFormFieldBinderTruncatedMultipartKeepsQueryValues(t *testing.T) {
 	echo.FormFieldBinder(c).String("id", &id)
 	assert.Equal(t, "5", id)
 }
+
+func TestFormValuesDuplicateParamsRouting(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
+
+	t.Run("POST body fields are parsed", func(t *testing.T) {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		require.NoError(t, w.WriteField("name", "Ernest"))
+		require.NoError(t, w.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/", &body)
+		// Duplicate parameters make mime.ParseMediaType fail, but net/http's
+		// ParseMultipartForm accepts this header, so routing must be on the
+		// media-type token alone and the body field must be returned.
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		values, err := c.FormValues()
+		require.NoError(t, err)
+		assert.Equal(t, "Ernest", values.Get("name"))
+		assert.Equal(t, "Ernest", c.FormValue("name"))
+	})
+
+	t.Run("GET returns parse error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/?name=fromquery", nil)
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=X; a=1; a=2")
+		c := e.NewContext(req, httptest.NewRecorder())
+
+		values, err := c.FormValues()
+		require.Error(t, err)
+		assert.Nil(t, values)
+	})
+}
