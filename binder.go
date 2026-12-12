@@ -169,20 +169,19 @@ func FormFieldBinder(c *Context) *ValueBinder {
 	vb := &ValueBinder{
 		failFast: true,
 		ValueFunc: func(sourceParam string) string {
-			return c.Request().FormValue(sourceParam)
+			// Shared with Context.FormValue: reuse an already-initialized
+			// form, otherwise parse with FormParseMaxMemory, and preserve
+			// whatever parsed when parsing fails.
+			return c.bestEffortFormValues().Get(sourceParam)
 		},
 		ErrorFunc: NewBindingError,
 	}
 	vb.ValuesFunc = func(sourceParam string) []string {
-		if c.Request().Form == nil {
-			// this is same as `Request().FormValue()` does internally
-			_, _ = c.MultipartForm() // we want to trigger c.request.ParseMultipartForm(c.formParseMaxMemory)
-		}
-		values, ok := c.Request().Form[sourceParam]
-		if !ok {
-			return nil
-		}
-		return values
+		// Same shared best-effort path as Context.FormValue (see
+		// bestEffortFormValues): cached form state is reused, otherwise
+		// the form is parsed once, and partially parsed values survive
+		// a parse failure.
+		return c.bestEffortFormValues()[sourceParam]
 	}
 
 	return vb

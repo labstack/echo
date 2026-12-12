@@ -101,6 +101,11 @@ func MethodFromHeader(header string) MethodOverrideGetter {
 // form parameter.
 func MethodFromForm(param string) MethodOverrideGetter {
 	return func(c *echo.Context) string {
+		// Delegate to Context.FormValue so this path is consistent with
+		// FormValue and FormFieldBinder: an already-initialized form is
+		// reused, otherwise the form is parsed once with the configured
+		// FormParseMaxMemory, and partially parsed values (e.g. from the
+		// URL query) survive a parse failure.
 		return c.FormValue(param)
 	}
 }
