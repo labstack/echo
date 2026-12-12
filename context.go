@@ -667,11 +667,12 @@ func (c *Context) xml(code int, i any, indent string) error {
 	// with the status. A flush that already wrote keeps that response.
 	resp := c.Response()
 	// Keep the writer local to this call so nested XML calls leave it intact.
-	delayed := &delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8}
-	c.SetResponse(delayed)
+	out := &xmlDeclarationWriter{
+		delayedStatusWriter: delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8},
+	}
+	c.SetResponse(out)
 	defer c.SetResponse(resp)
 
-	out := &xmlDeclarationWriter{w: delayed}
 	enc := xml.NewEncoder(out)
 	if indent != "" {
 		enc.Indent("", indent)
@@ -687,9 +688,9 @@ func (c *Context) xml(code int, i any, indent string) error {
 	return nil
 }
 
-// xmlDeclarationWriter writes the XML declaration before the first byte from the encoder.
+// xmlDeclarationWriter also covers marshalers that write directly to c.Response().
 type xmlDeclarationWriter struct {
-	w     http.ResponseWriter
+	delayedStatusWriter
 	wrote bool
 }
 
@@ -700,17 +701,14 @@ func (x *xmlDeclarationWriter) Write(p []byte) (int, error) {
 	if err := x.writeDeclaration(); err != nil {
 		return 0, err
 	}
-	return x.w.Write(p)
+	return x.delayedStatusWriter.Write(p)
 }
 
 func (x *xmlDeclarationWriter) writeDeclaration() error {
 	if x.wrote {
 		return nil
 	}
-	if x.w.Header().Get(HeaderContentType) == "" {
-		x.w.Header().Set(HeaderContentType, MIMEApplicationXMLCharsetUTF8)
-	}
-	n, err := x.w.Write([]byte(xml.Header))
+	n, err := x.delayedStatusWriter.Write([]byte(xml.Header))
 	if err != nil {
 		return err
 	}

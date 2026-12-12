@@ -460,6 +460,27 @@ func TestContextXMLErrorsOut(t *testing.T) {
 	assert.Empty(t, rec.Header().Get(HeaderContentType))
 }
 
+type xmlDirectWrite struct {
+	c *Context
+}
+
+func (x xmlDirectWrite) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	if _, err := x.c.Response().Write([]byte("<!--before-->")); err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLDeclarationBeforeDirectWrite(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c := New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+	err := c.XML(http.StatusAccepted, xmlDirectWrite{c: c})
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, xml.Header+"<!--before--><xmlDirectWrite>ok</xmlDirectWrite>", rec.Body.String())
+}
+
 func TestContextXMLNilWritesDeclaration(t *testing.T) {
 	e := New()
 	rec := httptest.NewRecorder()
