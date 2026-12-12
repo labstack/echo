@@ -39,6 +39,28 @@ func TestRecover(t *testing.T) {
 	assert.Contains(t, buf.String(), "")     // nothing is logged
 }
 
+func TestRecoverRestoresStreamContentType(t *testing.T) {
+	e := echo.New()
+	e.Logger = slog.New(&discardHandler{})
+	e.Use(Recover())
+	e.GET("/", func(c *echo.Context) error {
+		return c.Stream(http.StatusCreated, echo.MIMEOctetStream, panickingStreamReader{})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, echo.MIMEApplicationJSON, rec.Result().Header.Get(echo.HeaderContentType))
+	assert.JSONEq(t, `{"message":"Internal Server Error"}`, rec.Body.String())
+}
+
+type panickingStreamReader struct{}
+
+func (panickingStreamReader) Read([]byte) (int, error) {
+	panic("stream read failed")
+}
+
 func TestRecover_skipper(t *testing.T) {
 	e := echo.New()
 
