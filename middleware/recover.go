@@ -4,6 +4,7 @@
 package middleware
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -57,6 +58,10 @@ func (config RecoverConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 	}
 	if config.StackSize == 0 {
 		config.StackSize = DefaultRecoverConfig.StackSize
+	}
+	// Validate the effective stack size, so a negative default is rejected too
+	if config.StackSize < 0 {
+		return nil, errors.New("stack size must not be negative")
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
