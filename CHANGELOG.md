@@ -1,5 +1,45 @@
 # Changelog
 
+## v5.5.0 - 2026-12-11
+
+This release changes behavior in several places, listed under **Behavior changes**. Read them before upgrading.
+
+**Fixes**
+
+* **Response:** a `Flush` called from a `Response.Before` callback no longer runs the `Before` callbacks again, which overflowed the stack since v5.4.7. The flush now runs once the header is written. In [#3184](https://github.com/labstack/echo/pull/3184).
+* **StartTLS:** `StartConfig.StartTLS` clones `TLSConfig` before adding the certificate instead of changing the caller's config. Servers that shared one base `*tls.Config` could overwrite each other's certificates, and concurrent starts raced. In [#3250](https://github.com/labstack/echo/pull/3250).
+* **JSONP:** the status, headers and callback prefix are written when the serializer first writes or flushes, so a serializer that fails before writing returns its error to the error handler instead of a committed response. Fixes [#3255](https://github.com/labstack/echo/issues/3255) in [#3256](https://github.com/labstack/echo/pull/3256).
+* **Stream:** `Context.Stream` sends the status with the first write, so a read error before the first chunk reaches the error handler instead of producing an empty success response. In [#3261](https://github.com/labstack/echo/pull/3261).
+* **Binding:**
+  * Binding into an embedded scalar pointer such as ``struct { *Identifier `query:"id"` }`` no longer panics. In [#3244](https://github.com/labstack/echo/pull/3244).
+  * `BindBody` matches the request media type case-insensitively, so `Content-Type: Application/JSON` no longer returns 415. In [#3213](https://github.com/labstack/echo/pull/3213).
+* **Context:**
+  * `SetRequest` clears the cached query parameters, so `QueryParam`, `QueryParams` and query binding see the new request. In [#3252](https://github.com/labstack/echo/pull/3252).
+  * `Reset` clears the path value backing array, so a pooled context no longer keeps strings from earlier request paths. In [#3247](https://github.com/labstack/echo/pull/3247).
+* **Router:**
+  * `Router.Remove` handles `RouteNotFound` routes: it removes them by method `echo.RouteNotFound` and keeps them when a route on the same path is removed. In [#3270](https://github.com/labstack/echo/pull/3270).
+  * With `AutoHandleHEAD`, the `Allow` header lists `HEAD` when a GET route serves it. In [#3271](https://github.com/labstack/echo/pull/3271).
+  * With `AutoHandleHEAD`, a HEAD response keeps the `Content-Type` that `net/http` infers for the GET response. In [#3249](https://github.com/labstack/echo/pull/3249).
+* **CSRF middleware:** `CSRFConfig.ErrorHandler` is called when a `Sec-Fetch-Site` check rejects a request, as it already was for token errors. In [#3251](https://github.com/labstack/echo/pull/3251).
+* **CORS middleware:** `Access-Control-Allow-Origin` returns the request's origin as sent, not the configured spelling, when the two differ only in case. Browsers rejected the configured spelling. In [#3245](https://github.com/labstack/echo/pull/3245).
+* **Rewrite middleware:** two routers that share a map of regex rules no longer see each other's string rules. In [#3246](https://github.com/labstack/echo/pull/3246).
+* **Decompress middleware:** `Content-Encoding: x-gzip` request bodies are decompressed like `gzip`. In [#3260](https://github.com/labstack/echo/pull/3260).
+* **BodyDump middleware:** bytes accepted by a short write are kept in the dump. In [#3211](https://github.com/labstack/echo/pull/3211).
+* **Recover middleware:** a negative `StackSize` is rejected when the middleware is built instead of panicking during recovery. In [#3210](https://github.com/labstack/echo/pull/3210).
+* **Performance:** `QueryParam` skips query segments whose key cannot match the name. In [#3215](https://github.com/labstack/echo/pull/3215).
+* **Docs:** KeyAuth documents 401 as the default status for a missing key, and a comment typo in `bind.go` is fixed. In [#3209](https://github.com/labstack/echo/pull/3209) and [#3231](https://github.com/labstack/echo/pull/3231).
+
+**Behavior changes**
+
+* **StartTLS:** Echo no longer adds the certificate to the caller's `TLSConfig`. Two setups that relied on it now fail the handshake with `tls: unrecognized name`: a listener built with `tls.NewListener(raw, cfg)` and passed with the same `cfg`, and a `GetConfigForClient` callback that returns `cfg.Clone()`. Set `cfg.Certificates` yourself in those setups.
+* **JSONP:** a custom `JSONSerializer` gets a wrapped writer from `c.Response()` during `JSONP`, as it already did during `JSON`. Use `echo.UnwrapResponse(c.Response())` instead of asserting `c.Response().(*echo.Response)`.
+* **Stream:** if the reader flushes `c.Response()` before returning its first chunk, the response is sent with status 200 instead of the status passed to `Stream`.
+* **CSRF:** an `ErrorHandler` that returns `nil` for a `Sec-Fetch-Site` rejection now produces an empty `200 OK`, as it already did for token errors.
+* **Binding:** a nil embedded pointer is now allocated during binding.
+* **Router:** `Remove` on a path that also has a `RouteNotFound` route keeps the `RouteNotFound` route.
+
+No new public API, dependency or minimum Go-version changes.
+
 ## v5.4.7 - 2026-11-20
 
 **Security**
