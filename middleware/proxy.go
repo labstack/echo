@@ -34,6 +34,9 @@ type ProxyConfig struct {
 
 	// RetryCount defines the number of times a failed proxied request should be retried
 	// using the next available ProxyTarget. Defaults to 0, meaning requests are never retried.
+	// Retrying can repeat upstream side effects; use RetryFilter to select operations that are safe to retry.
+	// Replaying a consumed request body requires the application to set [http.Request.GetBody].
+	// Incoming server requests leave GetBody nil by default.
 	RetryCount int
 
 	// RetryFilter defines a function used to determine if a failed request to a
@@ -312,6 +315,12 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			req.Header.Del("Forwarded")
 
 			retries := config.RetryCount
+			var incomingBody *proxyRetryBody
+			if retries > 0 && req.Body != nil && req.Body != http.NoBody {
+				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
+				req.Body = incomingBody
+			}
+			forwardedReplayableBodies := make(map[*proxyRetryBody]struct{})
 			for {
 				tgt, err := config.Balancer.Next(c)
 				if err != nil {
@@ -333,9 +342,44 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
+				// Clones may retain a previously forwarded body. Only the incoming
+				// body and copies reopened through GetBody can be replayed this way.
+				// The selected request controls replay through its current GetBody.
+				body, _ := req.Body.(*proxyRetryBody)
+				_, sent := forwardedReplayableBodies[body]
+				replaying := sent && req.GetBody != nil && req.ContentLength != 0
+				if replaying {
+					body, bodyErr := req.GetBody()
+					if bodyErr != nil {
+						return config.ErrorHandler(c, bodyErr)
+					}
+					req.Body = body
+				}
+				var forwardedBody *proxyRetryBody
+				if config.RetryCount > 0 && req.Body != nil && req.Body != http.NoBody {
+					forwardedBody, _ = req.Body.(*proxyRetryBody)
+					if forwardedBody == nil {
+						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
+						req.Body = forwardedBody
+						if req.ContentLength == 0 {
+							// An omitted body can still be sent by a later selection.
+							defer forwardedBody.Close()
+						}
+					}
+					// ReverseProxy drops the body completely when ContentLength is zero.
+					if req.ContentLength != 0 && (forwardedBody == incomingBody || replaying) {
+						forwardedReplayableBodies[forwardedBody] = struct{}{}
+					}
+				}
 
 				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
-				proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
+				func() {
+					// The server owns the incoming body; the proxy owns reconstructed and balancer-supplied bodies.
+					if forwardedBody != nil && forwardedBody != incomingBody && req.ContentLength != 0 {
+						defer forwardedBody.Close()
+					}
+					proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
+				}()
 
 				err, hasError := c.Get("_error").(error)
 				if !hasError {
@@ -351,6 +395,19 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			}
 		}
 	}, nil
+}
+
+type proxyRetryBody struct {
+	io.ReadCloser
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (b *proxyRetryBody) Close() error {
+	b.closeOnce.Do(func() {
+		b.closeErr = b.ReadCloser.Close()
+	})
+	return b.closeErr
 }
 
 // StatusCodeContextCanceled is a custom HTTP status code for situations

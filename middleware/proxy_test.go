@@ -1428,3 +1428,62 @@ func TestProxy_DotSegmentsAfterRouting(t *testing.T) {
 		assert.True(t, called)
 	})
 }
+
+func TestProxyRetryReplaysBody(t *testing.T) {
+	e := echo.New()
+	target, err := url.Parse("http://upstream.example.test")
+	assert.NoError(t, err)
+	attempts := 0
+	transport := proxyRetryBodyTransport(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = req.Body.Close()
+		assert.Equal(t, "request payload", string(body), "attempt %d", attempts)
+		if attempts == 1 {
+			return nil, errors.New("temporary transport failure")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})
+	handler := ProxyWithConfig(ProxyConfig{Balancer: NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}), RetryCount: 1, Transport: transport})(func(*echo.Context) error { return nil })
+	req, err := http.NewRequest(http.MethodPost, "http://proxy.example.test/", strings.NewReader("request payload"))
+	assert.NoError(t, err)
+	rec := httptest.NewRecorder()
+	err = handler(e.NewContext(req, rec))
+	assert.NoError(t, err)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, "ok", rec.Body.String())
+}
+
+func TestProxyRetryGetBodyError(t *testing.T) {
+	e := echo.New()
+	target, err := url.Parse("http://upstream.example.test")
+	assert.NoError(t, err)
+	sentinel := errors.New("cannot reopen request body")
+	attempts := 0
+	transport := proxyRetryBodyTransport(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		_, _ = io.Copy(io.Discard, req.Body)
+		_ = req.Body.Close()
+		return nil, errors.New("temporary transport failure")
+	})
+	var handled error
+	handler := ProxyWithConfig(ProxyConfig{
+		Balancer:   NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
+		RetryCount: 1, Transport: transport,
+		ErrorHandler: func(_ *echo.Context, err error) error { handled = err; return err },
+	})(func(*echo.Context) error { return nil })
+	req, err := http.NewRequest(http.MethodPost, "http://proxy.example.test/", strings.NewReader("payload"))
+	assert.NoError(t, err)
+	req.GetBody = func() (io.ReadCloser, error) { return nil, sentinel }
+	err = handler(e.NewContext(req, httptest.NewRecorder()))
+	assert.ErrorIs(t, err, sentinel)
+	assert.ErrorIs(t, handled, sentinel)
+	assert.Equal(t, 1, attempts)
+}
+
+type proxyRetryBodyTransport func(*http.Request) (*http.Response, error)
+
+func (f proxyRetryBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
