@@ -112,12 +112,15 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				}
 				c.SetResponse(grw)
 				defer func() {
+					// Restore the original response writer on all paths before returning
+					// pooled resources so callers after Gzip never touch grw.
+					// See issue #424, #407.
+					c.SetResponse(rw)
 					// There are different reasons for cases when we have not yet written response to the client and now need to do so.
 					// a) handler response had only response code and no response body (ala 404 or redirects etc). Response code need to be written now.
 					// b) body is shorter than our minimum length threshold and being buffered currently and needs to be written
 					// Responses already encoded by the handler pass through unchanged.
 					if grw.passthrough || (succeeded && grw.passThroughIfEncoded()) {
-						c.SetResponse(rw)
 						w.Reset(io.Discard)
 					} else if !grw.wroteBody && !grw.minLengthExceeded {
 						// Nothing was compressed, so no coding applies to the body that follows.
@@ -129,14 +132,9 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						if grw.wroteHeader {
 							rw.WriteHeader(grw.code)
 						}
-						// We have to reset response to it's pristine state when
-						// nothing is written to body or error is returned.
-						// See issue #424, #407.
-						c.SetResponse(rw)
 						w.Reset(io.Discard)
 					} else if !grw.minLengthExceeded {
 						// Write uncompressed response
-						c.SetResponse(rw)
 						if grw.wroteHeader {
 							grw.ResponseWriter.WriteHeader(grw.code)
 						}

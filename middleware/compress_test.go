@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -769,6 +770,73 @@ func TestGzipResponseWriter_CanNotHijack(t *testing.T) {
 	}
 	_, _, err := bdrw.Hijack()
 	assert.EqualError(t, err, "feature not supported")
+}
+
+func TestGzip_RestoresResponseWriter(t *testing.T) {
+	t.Run("restores original writer after compressed response", func(t *testing.T) {
+		e := echo.New()
+		var before, after http.ResponseWriter
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				before = c.Response()
+				err := next(c)
+				after = c.Response()
+				return err
+			}
+		})
+		e.Use(GzipWithConfig(GzipConfig{MinLength: 10}))
+		e.GET("/", func(c *echo.Context) error {
+			return c.String(http.StatusOK, "compressed response body exceeding min length")
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, gzipScheme, rec.Header().Get(echo.HeaderContentEncoding))
+		assert.Same(t, before, after)
+
+		r, err := gzip.NewReader(rec.Body)
+		require.NoError(t, err)
+		defer r.Close()
+		body, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, "compressed response body exceeding min length", string(body))
+	})
+
+	t.Run("concurrent outer flush does not race pooled gzip writer", func(t *testing.T) {
+		e := echo.New()
+		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				err := next(c)
+				assert.NoError(t, http.NewResponseController(c.Response()).Flush())
+				return err
+			}
+		})
+		e.Use(GzipWithConfig(GzipConfig{MinLength: 10}))
+		e.GET("/", func(c *echo.Context) error {
+			return c.String(http.StatusOK, "compressed response body exceeding min length")
+		})
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 50 {
+					req := httptest.NewRequest(http.MethodGet, "/", nil)
+					req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, req)
+					assert.Equal(t, http.StatusOK, rec.Code)
+					assert.True(t, rec.Flushed)
+				}
+			}()
+		}
+		wg.Wait()
+	})
 }
 
 func BenchmarkGzip(b *testing.B) {
