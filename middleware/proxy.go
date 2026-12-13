@@ -37,6 +37,8 @@ type ProxyConfig struct {
 	// Retrying can repeat upstream side effects; use RetryFilter to select operations that are safe to retry.
 	// Replaying a consumed request body requires the application to set [http.Request.GetBody].
 	// Incoming server requests leave GetBody nil by default.
+	// With retries enabled, even the first [ProxyBalancer.Next] sees the incoming body
+	// (except nil or [http.NoBody]) wrapped as an [io.ReadCloser], hiding methods such as Seek.
 	RetryCount int
 
 	// RetryFilter defines a function used to determine if a failed request to a
