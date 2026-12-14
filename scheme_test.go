@@ -263,6 +263,8 @@ func TestExtractSchemeFromHeaders_Forwarded(t *testing.T) {
 		{"unterminated quote fails closed", http.Header{"Forwarded": {`proto=https;ext=", proto=http`}, "X-Forwarded-Ssl": {"on"}}, "http"},
 		{"unterminated quote in nearest line fails closed", http.Header{"Forwarded": {`proto=https`, `ext="a`}, "X-Forwarded-Ssl": {"on"}}, "http"},
 		{"proto after quoted value", http.Header{"Forwarded": {`proto=https;ext="ignored;proto=http;ignored"`}}, "https"},
+		{"trailing comma skips empty element", http.Header{"Forwarded": {`proto=https,`}}, "https"},
+		{"empty last header line skipped", http.Header{"Forwarded": {`proto=https`, ``}}, "https"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
