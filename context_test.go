@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"text/template"
 	"time"
 
@@ -191,6 +192,53 @@ func TestContextStream(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "text/event-stream", rec.Header().Get(HeaderContentType))
 		assert.Equal(t, "data: index 0\n\ndata: index 1\n\ndata: index 2\n\n", rec.Body.String())
+	}
+}
+
+func TestContextStreamSourceError(t *testing.T) {
+	streamErr := NewHTTPError(http.StatusServiceUnavailable, "stream unavailable")
+	tests := []struct {
+		name        string
+		reader      io.Reader
+		status      int
+		contentType string
+		body        string
+	}{
+		{
+			name:        "before any bytes",
+			reader:      iotest.ErrReader(streamErr),
+			status:      http.StatusServiceUnavailable,
+			contentType: MIMEApplicationJSON,
+			body:        "{\"message\":\"stream unavailable\"}\n",
+		},
+		{
+			name:        "after the first chunk",
+			reader:      io.MultiReader(strings.NewReader("chunk"), iotest.ErrReader(streamErr)),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+			body:        "chunk",
+		},
+		{
+			name:        "empty stream",
+			reader:      strings.NewReader(""),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New()
+			e.GET("/", func(c *Context) error {
+				return c.Stream(http.StatusCreated, MIMEOctetStream, tt.reader)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+			assert.Equal(t, tt.status, rec.Code)
+			assert.Equal(t, tt.contentType, rec.Result().Header.Get(HeaderContentType))
+			assert.Equal(t, tt.body, rec.Body.String())
+		})
 	}
 }
 
@@ -874,6 +922,44 @@ func TestContextFormValue(t *testing.T) {
 	values, err = c.FormValues()
 	assert.Nil(t, values)
 	assert.Error(t, err)
+}
+
+func TestContext_SetRequestQueryParams(t *testing.T) {
+	for _, replaceRequest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaceRequest=%v", replaceRequest), func(t *testing.T) {
+			e := New()
+			e.Use(func(next HandlerFunc) HandlerFunc {
+				return func(c *Context) error {
+					assert.Equal(t, "1", c.QueryParams().Get("page"))
+					req := c.Request()
+					if replaceRequest {
+						req = req.Clone(req.Context())
+					}
+					req.URL.RawQuery = "page=2&tag=new&tag=updated"
+					c.SetRequest(req)
+					return next(c)
+				}
+			})
+			e.GET("/", func(c *Context) error {
+				assert.Equal(t, "page=2&tag=new&tag=updated", c.QueryString())
+				assert.Equal(t, "2", c.QueryParam("page"))
+				assert.Equal(t, "missing", c.QueryParamOr("old", "missing"))
+				assert.Equal(t, url.Values{"page": {"2"}, "tag": {"new", "updated"}}, c.QueryParams())
+				var query struct {
+					Page int      `query:"page" json:"page"`
+					Tags []string `query:"tag" json:"tags"`
+				}
+				if err := BindQueryParams(c, &query); err != nil {
+					return err
+				}
+				return c.JSON(http.StatusOK, query)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?page=1&old=value", nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, `{"page":2,"tags":["new","updated"]}`, rec.Body.String())
+		})
+	}
 }
 
 func TestContext_QueryParams(t *testing.T) {
@@ -1821,4 +1907,26 @@ func TestRouteInfo(t *testing.T) {
 	expect = c.RouteInfo()
 	orgRI.Name = "changed"
 	assert.NotEqual(t, expect, c.RouteInfo())
+}
+
+func TestContextResetClearsPathValuesBackingArray(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "12345"},
+		{Name: "token", Value: "secret-value"},
+	})
+	// Shortening the slice leaves the previous second element in spare capacity.
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "67890"},
+	})
+
+	origCap := cap(*c.pathValues)
+	c.Reset(nil, nil)
+
+	assert.Empty(t, *c.pathValues)
+	assert.Equal(t, origCap, cap(*c.pathValues))
+	for i, pv := range (*c.pathValues)[:cap(*c.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
 }

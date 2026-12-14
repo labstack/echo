@@ -1279,6 +1279,23 @@ func TestEchoContext(t *testing.T) {
 	e.ReleaseContext(c)
 }
 
+func TestEchoServeHTTPClearsPathValuesBeforePooling(t *testing.T) {
+	e := New()
+	var pooled *Context
+	e.GET("/a/:id/:token", func(c *Context) error {
+		pooled = c
+		return c.NoContent(http.StatusOK)
+	})
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a/1/secret", nil))
+
+	// pooled now sits in the pool; it must not keep the request's path values alive.
+	assert.Empty(t, *pooled.pathValues)
+	for i, pv := range (*pooled.pathValues)[:cap(*pooled.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
+}
+
 func TestPreMiddlewares(t *testing.T) {
 	e := New()
 	assert.Equal(t, 0, len(e.PreMiddlewares()))
@@ -1612,6 +1629,23 @@ func TestAutoHeadExplicitHeadTakesPrecedence(t *testing.T) {
 	assert.Equal(t, http.StatusTeapot, rec.Code)
 	assert.Equal(t, "explicit-head", rec.Header().Get("X-Custom-Header"))
 	assert.Equal(t, "", rec.Body.String())
+}
+
+func TestRouterAutoHandleHEAD_AllowHeader(t *testing.T) {
+	e := NewWithConfig(Config{
+		Router: NewRouter(RouterConfig{AutoHandleHEAD: true}),
+	})
+	e.GET("/users", func(c *Context) error {
+		return c.String(http.StatusOK, "users")
+	})
+
+	for _, method := range []string{http.MethodPut, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		assert.Equal(t, "OPTIONS, GET, HEAD", rec.Header().Get(HeaderAllow), method)
+	}
 }
 
 func TestRouterAutoHandleHEAD_PathParams(t *testing.T) {

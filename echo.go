@@ -120,6 +120,9 @@ type Echo struct {
 
 // JSONSerializer is the interface that encodes and decodes JSON to and from interfaces.
 type JSONSerializer interface {
+	// Serialize writes JSON to c.Response(). [Context.JSON], [Context.JSONPretty],
+	// and [Context.JSONP] can supply a wrapped response writer. Use [UnwrapResponse]
+	// to access the underlying [Response], and write through c.Response().
 	Serialize(c *Context, target any, indent string) error
 	Deserialize(c *Context, target any) error
 }
@@ -186,7 +189,6 @@ const (
 	// RouteAny is a special method type that matches any HTTP method in request. Any has lower
 	// priority that other methods that have been registered with Router to that path.
 	RouteAny = "echo_route_any"
-
 )
 
 // Headers
@@ -863,7 +865,11 @@ func (e *Echo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serveHTTP implements `http.Handler` interface, which serves HTTP requests.
 func (e *Echo) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c := e.contextPool.Get().(*Context)
-	defer e.contextPool.Put(c)
+	defer func() {
+		// Drop the request's path values before pooling so an idle Context does not keep them alive.
+		c.clearPathValues()
+		e.contextPool.Put(c)
+	}()
 
 	c.Reset(r, w)
 

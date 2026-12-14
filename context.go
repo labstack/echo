@@ -81,7 +81,8 @@ type Context struct {
 	// It lives on the pooled Context; &c.dsw is a stable, allocation-free pointer. Only json() may point
 	// the response at &c.dsw, and only via the nested-call guard there — aliasing it to itself (wrapping
 	// &c.dsw around &c.dsw) would make the response writer reference itself.
-	dsw delayedStatusWriter
+	dsw      delayedStatusWriter
+	dswInUse bool
 
 	store  map[string]any
 	echo   *Echo
@@ -151,8 +152,16 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.route = nil
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
+	c.dswInUse = false
 	c.path = ""
-	// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+	c.clearPathValues()
+}
+
+// clearPathValues empties pathValues and zeroes its whole backing array, so a pooled Context does not keep
+// the previous request's path parameter strings alive.
+// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+func (c *Context) clearPathValues() {
+	clear((*c.pathValues)[:cap(*c.pathValues)])
 	*c.pathValues = (*c.pathValues)[:0]
 }
 
@@ -168,9 +177,11 @@ func (c *Context) Request() *http.Request {
 	return c.request
 }
 
-// SetRequest sets `*http.Request`.
+// SetRequest replaces the request and clears the cached query parameters.
+// The matched route, path and path values are unchanged.
 func (c *Context) SetRequest(r *http.Request) {
 	c.request = r
+	c.query = nil
 }
 
 // Response returns `*Response`.
@@ -332,12 +343,24 @@ func (c *Context) QueryParam(name string) string {
 // unescape are skipped. It avoids allocating the full url.Values map for single-key lookups.
 func getRawQueryParam(query, name string) string {
 	for query != "" {
-		var seg string
-		seg, query, _ = strings.Cut(query, "&")
+		// strings.IndexByte instead of strings.Cut skips the call to strings.Index for each segment.
+		seg := query
+		if i := strings.IndexByte(query, '&'); i >= 0 {
+			seg, query = query[:i], query[i+1:]
+		} else {
+			query = ""
+		}
+		key, value := seg, ""
+		if i := strings.IndexByte(seg, '='); i >= 0 {
+			key, value = seg[:i], seg[i+1:]
+		}
+		// Unescaping never makes a key longer, so a shorter key cannot match.
+		if len(key) < len(name) {
+			continue
+		}
 		if seg == "" || strings.Contains(seg, ";") {
 			continue
 		}
-		key, value, _ := strings.Cut(seg, "=")
 		k, err := url.QueryUnescape(key)
 		if err != nil || k != name {
 			continue
@@ -562,34 +585,111 @@ func isValidJSONPCallback(callback string) bool {
 }
 
 // writeJSONPHeader validates the callback and writes the JSONP response headers.
-func (c *Context) writeJSONPHeader(code int, callback string) error {
+func writeJSONPHeader(w http.ResponseWriter, code int, callback string) error {
 	if !isValidJSONPCallback(callback) {
 		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
 	}
-	c.writeContentType(MIMEApplicationJavaScriptCharsetUTF8)
-	c.response.Header().Set(HeaderXContentTypeOptions, "nosniff")
-	c.response.WriteHeader(code)
+	if w.Header().Get(HeaderContentType) == "" {
+		w.Header().Set(HeaderContentType, MIMEApplicationJavaScriptCharsetUTF8)
+	}
+	w.Header().Set(HeaderXContentTypeOptions, "nosniff")
+	w.WriteHeader(code)
 	return nil
 }
 
 func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
-	if err = c.writeJSONPHeader(code, callback); err != nil {
-		return
+	if !isValidJSONPCallback(callback) {
+		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
-		return
+	resp := c.Response()
+	header := resp.Header()
+	contentType := header.Get(HeaderContentType)
+	c.writeContentType(MIMEApplicationJavaScriptCharsetUTF8)
+	w := &jsonpResponseWriter{
+		ResponseWriter: resp, code: code, callback: callback,
+		contentType: header.Get(HeaderContentType),
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
-		return
-	}
+	c.SetResponse(w)
+	defer func() {
+		c.SetResponse(resp)
+		if !w.started {
+			if contentType == "" {
+				header.Del(HeaderContentType)
+			} else {
+				header.Set(HeaderContentType, contentType)
+			}
+		}
+	}()
 	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
+	if err = w.start(); err != nil {
 		return
 	}
+	_, err = resp.Write(jsonpClose)
 	return
 }
+
+// jsonpResponseWriter writes the callback prefix when serialization first writes
+// or flushes, leaving an unwritten response available to the error handler.
+type jsonpResponseWriter struct {
+	http.ResponseWriter
+	code        int
+	callback    string
+	contentType string
+	started     bool
+	err         error
+}
+
+func (w *jsonpResponseWriter) start() error {
+	if w.started {
+		return w.err
+	}
+	w.started = true
+	w.ResponseWriter.Header().Set(HeaderContentType, w.contentType)
+	if w.err = writeJSONPHeader(w.ResponseWriter, w.code, w.callback); w.err != nil {
+		return w.err
+	}
+	for _, part := range [][]byte{stringToBytes(w.callback), jsonpOpen} {
+		var n int
+		n, w.err = w.ResponseWriter.Write(part)
+		if w.err != nil {
+			return w.err
+		}
+		if n != len(part) {
+			w.err = io.ErrShortWrite
+			return w.err
+		}
+	}
+	return nil
+}
+
+func (w *jsonpResponseWriter) Write(p []byte) (int, error) {
+	if err := w.start(); err != nil {
+		return 0, err
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *jsonpResponseWriter) WriteHeader(int) {
+	_ = w.start()
+}
+
+func (w *jsonpResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *jsonpResponseWriter) FlushError() error {
+	if !supportsFlush(w.ResponseWriter) {
+		return http.ErrNotSupported
+	}
+	if err := w.start(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *jsonpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (c *Context) json(code int, i any, indent string) error {
 	c.writeContentType(MIMEApplicationJSON)
@@ -599,12 +699,13 @@ func (c *Context) json(code int, i any, indent string) error {
 	// For that we need to use writer that can store the proposed status code until the first Write is called.
 	resp := c.Response()
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
-	// If we are already nested inside a delayed write (rare: a serializer or handler calling c.JSON
-	// re-entrantly), allocate a fresh writer so the outer call's writer (which is &c.dsw) is not
-	// clobbered — reusing c.dsw here would make it reference itself.
-	if _, nested := resp.(*delayedStatusWriter); nested {
+	// Track use independently of the current writer: a re-entrant serializer can wrap
+	// the active writer with JSONP before calling JSON again.
+	if c.dswInUse {
 		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
 	} else {
+		c.dswInUse = true
+		defer func() { c.dswInUse = false }()
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
 		c.SetResponse(&c.dsw)
 	}
@@ -644,7 +745,7 @@ func (c *Context) JSONP(code int, callback string, i any) (err error) {
 // JSONPBlob sends a JSONP blob response with status code. It uses `callback`
 // to construct the JSONP payload. The callback is validated like in Context.JSONP.
 func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
-	if err = c.writeJSONPHeader(code, callback); err != nil {
+	if err = writeJSONPHeader(c.response, code, callback); err != nil {
 		return
 	}
 	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
@@ -703,11 +804,31 @@ func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 }
 
 // Stream sends a streaming response with status code and content type.
-func (c *Context) Stream(code int, contentType string, r io.Reader) (err error) {
+func (c *Context) Stream(code int, contentType string, r io.Reader) error {
+	header := c.response.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
 	c.writeContentType(contentType)
-	c.response.WriteHeader(code)
-	_, err = io.Copy(c.response, r)
-	return
+
+	writer := delayedStatusWriter{ResponseWriter: c.response, status: code}
+	// Restore the header for the error handler if the stream fails before writing.
+	defer func() {
+		if writer.committed {
+			return
+		}
+		if hasContentType {
+			header[HeaderContentType] = previousContentType
+		} else {
+			header.Del(HeaderContentType)
+		}
+	}()
+
+	if _, err := io.Copy(&writer, r); err != nil {
+		return err
+	}
+	if !writer.committed {
+		writer.WriteHeader(code)
+	}
+	return nil
 }
 
 // File sends a response with the content of the file.
