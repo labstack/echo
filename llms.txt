@@ -154,7 +154,7 @@ e.Use(middleware.BasicAuth(func(c *echo.Context, username, password string) (boo
 e.Use(middleware.RateLimiter(middleware.NewRateLimiterMemoryStore(20)))
 
 // Route-level middleware
-e.GET("/sensitive", handler, middleware.RequestID(), middleware.Logger())
+e.GET("/sensitive", handler, middleware.RequestID(), middleware.RequestLogger())
 ```
 
 ### Response helpers
@@ -180,7 +180,7 @@ c.HTML(http.StatusOK, "<h1>Hello</h1>")
 e.Static("/assets", "public")
 e.StaticFS("/static", filesystem)
 e.File("/robots.txt", "robots.txt")
-e.FileFS("file.txt", filesystem)
+e.FileFS("/file.txt", "file.txt", filesystem)
 ```
 
 ### Context store (type-safe)

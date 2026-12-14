@@ -37,11 +37,11 @@ c.PathValues() PathValues
 c.SetPathValues(pathValues PathValues)
 c.QueryParam(name string) string
 c.QueryParamOr(name, defaultValue string) string
-c.QueryParams() []string
+c.QueryParams() url.Values
 c.QueryString() string
 c.FormValue(name string) string
 c.FormValueOr(name, defaultValue string) string
-c.FormValues() []string
+c.FormValues() (url.Values, error)
 c.FormFile(name string) (*multipart.FileHeader, error)
 c.MultipartForm() (*multipart.Form, error)
 c.Cookie(name string) (*http.Cookie, error)
@@ -59,7 +59,7 @@ c.JSON(code int, i any) error
 c.JSONPretty(code int, i any, indent string) error
 c.JSONBlob(code int, b []byte) error
 c.JSONP(code int, callback string, i any) error
-c.JSONPBlob(code int, callback string, i any) error
+c.JSONPBlob(code int, callback string, b []byte) error
 c.XML(code int, i any) error
 c.XMLPretty(code int, i any, indent string) error
 c.XMLBlob(code int, b []byte) error
@@ -114,7 +114,7 @@ e.DELETE(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 e.PATCH(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 e.HEAD(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 e.OPTIONS(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
-e.ANY(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
+e.Any(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 e.Match(methods []string, path string, handler HandlerFunc, middleware ...MiddlewareFunc) Routes
 e.RouteNotFound(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 e.AddRoute(route Route) (RouteInfo, error)
@@ -141,14 +141,13 @@ e.Group(prefix string, m ...MiddlewareFunc) *Group
 e.Static(pathPrefix, fsRoot string, m ...MiddlewareFunc) RouteInfo
 e.StaticFS(pathPrefix string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
 e.File(path, file string, m ...MiddlewareFunc) RouteInfo
-e.FileFS(file string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
+e.FileFS(path, file string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
 ```
 
 ### Server
 
 ```go
 e.Start(address string) error
-e.StartTLS(address string, certFile, keyFile any) error
 ```
 
 ```go
@@ -294,12 +293,12 @@ g.POST(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 g.PUT(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 g.DELETE(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 g.PATCH(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
-g.ANY(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
+g.Any(path string, h HandlerFunc, m ...MiddlewareFunc) RouteInfo
 g.Match(methods []string, path string, handler HandlerFunc, middleware ...MiddlewareFunc) Routes
 g.Static(pathPrefix, fsRoot string, m ...MiddlewareFunc) RouteInfo
 g.StaticFS(pathPrefix string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
 g.File(path, file string, m ...MiddlewareFunc) RouteInfo
-g.FileFS(file string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
+g.FileFS(path, file string, filesystem fs.FS, m ...MiddlewareFunc) RouteInfo
 ```
 
 ## Built-in middleware
