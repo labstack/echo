@@ -692,24 +692,38 @@ func (w *jsonpResponseWriter) FlushError() error {
 func (w *jsonpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (c *Context) json(code int, i any, indent string) error {
+	resp := c.Response()
+	header := resp.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
 	c.writeContentType(MIMEApplicationJSON)
 
 	// as JSONSerializer.Serialize can fail, and in that case we need to delay sending status code to the client until
 	// (global) error handler decides correct status code for the error to be sent to the client.
 	// For that we need to use writer that can store the proposed status code until the first Write is called.
-	resp := c.Response()
+	var dsw *delayedStatusWriter
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
 	// Track use independently of the current writer: a re-entrant serializer can wrap
 	// the active writer with JSONP before calling JSON again.
 	if c.dswInUse {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
+		dsw = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
 		c.dswInUse = true
 		defer func() { c.dswInUse = false }()
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
-		c.SetResponse(&c.dsw)
+		dsw = &c.dsw
 	}
-	defer c.SetResponse(resp)
+	c.SetResponse(dsw)
+	defer func() {
+		c.SetResponse(resp)
+		// Restore the header for the error handler if serialization fails before writing.
+		if !dsw.committed {
+			if hasContentType {
+				header[HeaderContentType] = previousContentType
+			} else {
+				header.Del(HeaderContentType)
+			}
+		}
+	}()
 
 	return c.echo.JSONSerializer.Serialize(c, i, indent)
 }
