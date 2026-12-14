@@ -242,6 +242,44 @@ func TestFormValue(t *testing.T) {
 	}
 }
 
+func TestGenericFormHelpersMalformedBodyReturns400(t *testing.T) {
+	// Malformed url-encoded bodies must surface as 400 (like BindBody), not
+	// as an unclassified error that the default handler turns into a 500.
+	newMalformedContext := func() *Context {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("a=%zz"))
+		req.Header.Set(HeaderContentType, MIMEApplicationForm)
+		return NewContext(req, nil)
+	}
+
+	t.Run("FormValue", func(t *testing.T) {
+		_, err := FormValue[string](newMalformedContext(), "a")
+		assert.Error(t, err)
+		assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+		assert.Contains(t, err.Error(), "failed to parse form value, key: a")
+	})
+
+	t.Run("FormValueOr", func(t *testing.T) {
+		_, err := FormValueOr[string](newMalformedContext(), "a", "default")
+		assert.Error(t, err)
+		assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+		assert.Contains(t, err.Error(), "failed to parse form value, key: a")
+	})
+
+	t.Run("FormValues", func(t *testing.T) {
+		_, err := FormValues[string](newMalformedContext(), "a")
+		assert.Error(t, err)
+		assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+		assert.Contains(t, err.Error(), "failed to parse form values, key: a")
+	})
+
+	t.Run("FormValuesOr", func(t *testing.T) {
+		_, err := FormValuesOr[string](newMalformedContext(), "a", []string{"default"})
+		assert.Error(t, err)
+		assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+		assert.Contains(t, err.Error(), "failed to parse form values, key: a")
+	})
+}
+
 func TestFormValue_UnsupportedType(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/?key=bool", nil)
 	c := NewContext(req, nil)
