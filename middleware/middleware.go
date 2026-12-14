@@ -82,14 +82,27 @@ func regexRewriteRules(rules map[*regexp.Regexp]string) []rewriteRule {
 	return ordered
 }
 
-// orderedRewriteRules sorts rules into their evaluation order, most specific first. Plain rules
-// without wildcards sort before plain wildcard rules; otherwise the rule with the longest literal
-// part of its configured pattern wins. Remaining ties are broken by the configured pattern, the
-// compiled pattern, and the target, so the order is fully deterministic, including for distinct
-// rules that compile to the same pattern. The order has to be deterministic, as ranging over the
-// rules map directly would evaluate the rules in a random order and overlapping rules could then
-// rewrite identical requests to different paths.
+// orderedRewriteRules sorts rules into their evaluation order, most specific first, using one
+// total ordering that applies to plain and regex rules alike, so the result cannot depend on
+// the order the rules were read out of their maps:
+//
+//  1. a plain rule without wildcards (an exact rule) wins over any rule with a wildcard;
+//  2. among the remaining rules, the one with the longest literal part (for a regex rule,
+//     the whole pattern) wins;
+//  3. remaining ties are broken by the configured pattern, the compiled pattern, and the
+//     target.
+//
+// Every comparison is made on the same key, so the ordering is transitive: no combination of
+// plain and regex rules can form a cycle, and the same rule wins on every request and in every
+// middleware instance. The order has to be deterministic, as ranging over the rules map directly
+// would evaluate the rules in a random order and overlapping rules could then rewrite identical
+// requests to different paths.
 func orderedRewriteRules(rules []rewriteRule) []rewriteRule {
+	// hasWildcard reports whether the rule is a pattern rather than an exact literal. A regex
+	// rule is always a pattern, even when its pattern happens to match only one path.
+	hasWildcard := func(rule rewriteRule) bool {
+		return rule.isRegex || rule.wildcard > 0
+	}
 	literalLen := func(rule rewriteRule) int {
 		if rule.isRegex {
 			return len(rule.pattern)
@@ -98,8 +111,8 @@ func orderedRewriteRules(rules []rewriteRule) []rewriteRule {
 	}
 	sort.Slice(rules, func(i, j int) bool {
 		a, b := rules[i], rules[j]
-		if !a.isRegex && !b.isRegex && a.wildcard != b.wildcard {
-			return a.wildcard < b.wildcard
+		if wa, wb := hasWildcard(a), hasWildcard(b); wa != wb {
+			return !wa
 		}
 		if la, lb := literalLen(a), literalLen(b); la != lb {
 			return la > lb

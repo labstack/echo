@@ -72,8 +72,9 @@ type ProxyConfig struct {
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
 	// Every capture group in the values can be retrieved by index e.g. $1, $2 and so on.
-	// When several rules match, the rule with the longest pattern wins; remaining ties are
-	// broken deterministically, so the outcome does not depend on map iteration order.
+	// When several rules match, a rule without wildcards wins over a wildcard rule and
+	// otherwise the rule with the longest pattern wins; remaining ties are broken
+	// deterministically, so the outcome does not depend on map iteration order.
 	// Example:
 	// "^/old/[0.9]+/":     "/new",
 	// "^/api/.+?/(.*)":    "/v2/$1",
