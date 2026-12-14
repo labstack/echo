@@ -138,6 +138,7 @@ type ipChecker struct {
 	trustLoopback    bool
 	trustLinkLocal   bool
 	trustPrivateNet  bool
+	trustForwarded   bool
 }
 
 // TrustOption is config for which IP address to trust
@@ -168,6 +169,16 @@ func TrustPrivateNet(v bool) TrustOption {
 func TrustIPRange(ipRange *net.IPNet) TrustOption {
 	return func(c *ipChecker) {
 		c.trustExtraRanges = append(c.trustExtraRanges, ipRange)
+	}
+}
+
+// TrustForwardedHeader configures if ExtractSchemeFromHeaders reads the `proto` parameter of the `Forwarded`
+// header (RFC 7239) from trusted peers (default: false). Enable it only if the trusted proxy sets `Forwarded` with
+// `proto` in its own (last) element and does not pass through `Forwarded` sent by the client. `X-Forwarded-Proto`
+// still takes precedence when present. Other extractors ignore this option.
+func TrustForwardedHeader(v bool) TrustOption {
+	return func(c *ipChecker) {
+		c.trustForwarded = v
 	}
 }
 

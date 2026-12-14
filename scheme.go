@@ -41,6 +41,9 @@ func extractSchemeDirect(req *http.Request) string {
 // When `X-Forwarded-Proto` is present, the other headers are ignored, and the last value is used. The trusted proxy
 // must therefore set (overwrite) `X-Forwarded-Proto` rather than pass through the value sent by the client.
 //
+// The `Forwarded` header is used only when enabled with TrustForwardedHeader(true). It is then read after
+// `X-Forwarded-Proto` and before the other headers, and only the `proto` parameter of its last element counts.
+//
 // This is the default strategy when Echo#SchemeExtractor is not set.
 func ExtractSchemeFromHeaders(options ...TrustOption) SchemeExtractor {
 	checker := newIPChecker(options)
@@ -63,7 +66,7 @@ func legacySchemeExtractor(req *http.Request) string {
 	if req.TLS != nil {
 		return "https"
 	}
-	return schemeFromHeaders(req)
+	return schemeFromHeaders(req, false)
 }
 
 // defaultSchemeChecker is used by Context.Scheme when Echo#SchemeExtractor is not set.
@@ -76,7 +79,7 @@ func extractScheme(req *http.Request, checker *ipChecker) string {
 	if !isTrustedPeer(req.RemoteAddr, checker) {
 		return "http"
 	}
-	return schemeFromHeaders(req)
+	return schemeFromHeaders(req, checker.trustForwarded)
 }
 
 // isTrustedPeer reports whether the direct peer of the request is trusted to set forwarding headers.
@@ -97,34 +100,7 @@ func isTrustedPeer(remoteAddr string, checker *ipChecker) bool {
 	return ip != nil && checker.trust(ip)
 }
 
-func schemeFromHeaders(req *http.Request) string {
-	// RFC 9110 §7.6.1 defines a structured Forwarded header whose proto
-	// parameter carries the scheme used on the incoming connection. Like
-	// X-Forwarded-Proto, the last element is the one added by the nearest proxy.
-	if values := req.Header.Values(HeaderForwarded); len(values) > 0 {
-		proto := ""
-		for _, value := range values {
-			for _, element := range strings.Split(value, ",") {
-				for _, parameter := range strings.Split(element, ";") {
-					key, val, ok := strings.Cut(strings.TrimSpace(parameter), "=")
-					if !ok || !strings.EqualFold(strings.TrimSpace(key), "proto") {
-						continue
-					}
-					val = strings.TrimSpace(val)
-					if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
-						val = val[1 : len(val)-1]
-					}
-					proto = val
-				}
-			}
-		}
-		if proto != "" {
-			if scheme, ok := canonicalProto(proto); ok {
-				return scheme
-			}
-			return "http"
-		}
-	}
+func schemeFromHeaders(req *http.Request, useForwarded bool) string {
 	// When X-Forwarded-Proto is present it is the only header used: a trusted proxy sets it, and the other headers
 	// might be client-supplied values that the proxy did not remove. With several values (repeated header lines or a
 	// comma-separated list) the last one was added by the nearest proxy.
@@ -138,6 +114,14 @@ func schemeFromHeaders(req *http.Request) string {
 		}
 		return "http"
 	}
+	if useForwarded {
+		if proto, ok := forwardedProto(req.Header.Values(HeaderForwarded)); ok {
+			if scheme, ok := canonicalProto(proto); ok {
+				return scheme
+			}
+			return "http"
+		}
+	}
 	if scheme, ok := canonicalProto(req.Header.Get(HeaderXForwardedProtocol)); ok {
 		return scheme
 	}
@@ -148,6 +132,56 @@ func schemeFromHeaders(req *http.Request) string {
 		return scheme
 	}
 	return "http"
+}
+
+// forwardedProto returns the `proto` parameter of the last element of the `Forwarded` header (RFC 7239), which was
+// added by the nearest proxy. ok is false when that element has no `proto`; older elements are never used.
+func forwardedProto(values []string) (proto string, ok bool) {
+	for i := len(values) - 1; i >= 0; i-- {
+		elements := splitOutsideQuotes(values[i], ',')
+		if elements == nil {
+			return "", true // unterminated quoted string: fail closed instead of using an older element
+		}
+		for j := len(elements) - 1; j >= 0; j-- {
+			if strings.TrimSpace(elements[j]) == "" {
+				continue
+			}
+			for _, pair := range splitOutsideQuotes(elements[j], ';') {
+				key, value, _ := strings.Cut(strings.TrimSpace(pair), "=")
+				if strings.EqualFold(strings.TrimSpace(key), "proto") {
+					value = strings.TrimSpace(value)
+					if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+						value = value[1 : len(value)-1]
+					}
+					return value, true
+				}
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// splitOutsideQuotes splits s at every sep that is not inside a quoted string. It returns nil when a quoted string
+// is not terminated.
+func splitOutsideQuotes(s string, sep byte) []string {
+	var parts []string
+	start, quoted := 0, false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case quoted && s[i] == '\\':
+			i++ // skip the escaped character
+		case s[i] == '"':
+			quoted = !quoted
+		case !quoted && s[i] == sep:
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	if quoted {
+		return nil
+	}
+	return append(parts, s[start:])
 }
 
 // canonicalProto returns the lowercase form of proto if it is `http`, `https`, `ws` or `wss` (in any case).

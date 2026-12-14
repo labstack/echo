@@ -237,32 +237,55 @@ func TestNewWithConfig_SchemeExtractor(t *testing.T) {
 	assert.Equal(t, "http", c.Scheme())
 }
 
-func TestSchemeFromForwardedHeader(t *testing.T) {
+func TestExtractSchemeFromHeaders_Forwarded(t *testing.T) {
 	var testCases = []struct {
 		name     string
-		header   string
+		header   http.Header
 		expected string
 	}{
-		{"simple proto", `proto=https`, "https"},
-		{"case insensitive", `Proto=HTTPS`, "https"},
-		{"quoted proto", `for=192.0.2.1;proto="https"`, "https"},
-		{"last element wins", `proto=https, proto=http`, "http"},
-		{"invalid proto rejected", `proto=javascript`, "http"},
-		{"no proto falls through", `for=192.0.2.1`, "http"},
+		{"simple proto", http.Header{"Forwarded": {`proto=https`}}, "https"},
+		{"case insensitive", http.Header{"Forwarded": {`Proto=HTTPS`}}, "https"},
+		{"quoted proto", http.Header{"Forwarded": {`for=192.0.2.1;proto="https"`}}, "https"},
+		{"last element wins", http.Header{"Forwarded": {`proto=https, proto=http`}}, "http"},
+		{"last header line wins", http.Header{"Forwarded": {`proto=http`, `proto=https`}}, "https"},
+		{"invalid proto rejected", http.Header{"Forwarded": {`proto=javascript`}}, "http"},
+		{"empty proto rejected", http.Header{"Forwarded": {`proto=""`}, "X-Forwarded-Ssl": {"on"}}, "http"},
+		{"no proto falls through", http.Header{"Forwarded": {`for=192.0.2.1`}}, "http"},
+		{"no proto uses other headers", http.Header{"Forwarded": {`for=192.0.2.1`}, "X-Forwarded-Ssl": {"on"}}, "https"},
+		{"nearest element without proto ignores older element", http.Header{"Forwarded": {`proto=https, for=1.2.3.4`}}, "http"},
+		{"nearest header line without proto ignores older line", http.Header{"Forwarded": {`proto=https`, `for=1.2.3.4`}}, "http"},
+		{"X-Forwarded-Proto takes precedence", http.Header{"Forwarded": {`proto=https`}, "X-Forwarded-Proto": {"http"}}, "http"},
+		{"X-Forwarded-Proto takes precedence over older element", http.Header{"Forwarded": {`proto=https, for=1.2.3.4`}, "X-Forwarded-Proto": {"http"}}, "http"},
+		{"Forwarded before X-Forwarded-Protocol", http.Header{"Forwarded": {`proto=http`}, "X-Forwarded-Protocol": {"https"}}, "http"},
+		{"semicolon inside quotes", http.Header{"Forwarded": {`ext="a;proto=https;b"`}}, "http"},
+		{"comma inside quotes", http.Header{"Forwarded": {`proto=https;ext="a,for=192.0.2.1"`}}, "https"},
+		{"escaped quote inside quotes", http.Header{"Forwarded": {`proto=https;ext="a\",proto=http"`}}, "https"},
+		{"unterminated quote fails closed", http.Header{"Forwarded": {`proto=https;ext=", proto=http`}, "X-Forwarded-Ssl": {"on"}}, "http"},
+		{"unterminated quote in nearest line fails closed", http.Header{"Forwarded": {`proto=https`, `ext="a`}, "X-Forwarded-Ssl": {"on"}}, "http"},
+		{"proto after quoted value", http.Header{"Forwarded": {`proto=https;ext="ignored;proto=http;ignored"`}}, "https"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.RemoteAddr = "127.0.0.1:1234"
-			req.Header.Set(HeaderForwarded, tc.header)
-			assert.Equal(t, tc.expected, ExtractSchemeFromHeaders()(req))
+			req.Header = tc.header
+			assert.Equal(t, tc.expected, ExtractSchemeFromHeaders(TrustForwardedHeader(true))(req))
 		})
 	}
 }
 
-func TestForwardedHeaderIgnoredFromUntrustedPeer(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "203.0.113.10:1234"
-	req.Header.Set(HeaderForwarded, "proto=https")
-	assert.Equal(t, "http", ExtractSchemeFromHeaders()(req))
+func TestForwardedHeaderIsOptIn(t *testing.T) {
+	newRequest := func(remoteAddr string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remoteAddr
+		req.Header.Set(HeaderForwarded, "proto=https")
+		return req
+	}
+
+	assert.Equal(t, "http", ExtractSchemeFromHeaders()(newRequest("127.0.0.1:1234")))
+	assert.Equal(t, "http", ExtractSchemeFromHeaders(TrustForwardedHeader(false))(newRequest("127.0.0.1:1234")))
+	assert.Equal(t, "http", LegacySchemeExtractor()(newRequest("203.0.113.10:1234")))
+	assert.Equal(t, "http", New().NewContext(newRequest("127.0.0.1:1234"), nil).Scheme())
+	// untrusted peers are ignored even with the option
+	assert.Equal(t, "http", ExtractSchemeFromHeaders(TrustForwardedHeader(true))(newRequest("203.0.113.10:1234")))
 }
