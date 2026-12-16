@@ -184,6 +184,7 @@ These projects are maintained by their authors, not the Echo team. Review them b
 | [darkweak/souin](https://github.com/darkweak/souin/tree/master/plugins/echo) | HTTP cache middleware based on [Souin](https://github.com/darkweak/souin), with distributed storage support |
 | [mikestefanello/pagoda](https://github.com/mikestefanello/pagoda) | Full-stack web development starter kit built on Echo |
 | [go-woo/protoc-gen-echo](https://github.com/go-woo/protoc-gen-echo) | Generates Echo server code from Protocol Buffers |
+| [LogBrewCo/sdk/go/logbrew](https://github.com/LogBrewCo/sdk/tree/main/go/logbrew) | Error monitoring, distributed tracing, and `log/slog` handler for [LogBrew](https://docs.logbrew.co/guides/go) (compatible with `echo.WrapMiddleware`) |
 
 </details>
 
