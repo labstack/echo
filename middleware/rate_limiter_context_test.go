@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
@@ -86,4 +88,147 @@ func TestRateLimiterMemoryStore_AllowContextSetsHeaders(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
 	assert.NotEmpty(t, rec.Header().Get(echo.HeaderRetryAfter))
+}
+
+func TestRateLimiterMemoryStore_AllowContextUsesStoreClock(t *testing.T) {
+	store := NewRateLimiterMemoryStoreWithConfig(RateLimiterMemoryStoreConfig{
+		Rate:  0.1, // 1 token every 10 seconds
+		Burst: 2,
+	})
+	now := time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)
+	timeCalls := 0
+	store.timeNow = func() time.Time {
+		timeCalls++
+		return now
+	}
+
+	e := echo.New()
+	call := func() (bool, *httptest.ResponseRecorder) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		allowed, err := store.AllowContext(c, "user")
+		assert.NoError(t, err)
+		return allowed, rec
+	}
+
+	allowed, rec := call()
+	assert.True(t, allowed)
+	assert.Equal(t, "2", rec.Header().Get(HeaderXRateLimitLimit))
+	assert.Equal(t, "1", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Empty(t, rec.Header().Get(echo.HeaderRetryAfter))
+	assert.Equal(t, 1, timeCalls)
+
+	allowed, rec = call()
+	assert.True(t, allowed)
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Empty(t, rec.Header().Get(echo.HeaderRetryAfter))
+	assert.Equal(t, 2, timeCalls)
+
+	// Denied immediately: full 10s wait for next token, still a single timeNow call.
+	allowed, rec = call()
+	assert.False(t, allowed)
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Equal(t, "10", rec.Header().Get(echo.HeaderRetryAfter))
+	assert.Equal(t, 3, timeCalls)
+
+	// After 3s, 7s remain until the next token.
+	now = now.Add(3 * time.Second)
+	allowed, rec = call()
+	assert.False(t, allowed)
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Equal(t, "7", rec.Header().Get(echo.HeaderRetryAfter))
+	assert.Equal(t, 4, timeCalls)
+
+	// After 10s total, a token is available again.
+	now = now.Add(7 * time.Second)
+	allowed, rec = call()
+	assert.True(t, allowed)
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Empty(t, rec.Header().Get(echo.HeaderRetryAfter))
+	assert.Equal(t, 5, timeCalls)
+}
+
+func TestRateLimiterMemoryStore_AllowContextZeroRateOmitsRetryAfter(t *testing.T) {
+	store := NewRateLimiterMemoryStoreWithConfig(RateLimiterMemoryStoreConfig{
+		Rate:  0,
+		Burst: 1,
+	})
+	e := echo.New()
+
+	call := func() (bool, *httptest.ResponseRecorder) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		allowed, err := store.AllowContext(c, "user")
+		assert.NoError(t, err)
+		return allowed, rec
+	}
+
+	allowed, rec := call()
+	assert.True(t, allowed)
+	assert.Equal(t, "1", rec.Header().Get(HeaderXRateLimitLimit))
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Empty(t, rec.Header().Get(echo.HeaderRetryAfter))
+
+	// Denied with zero refill rate: no finite retry delay, so Retry-After must be omitted.
+	allowed, rec = call()
+	assert.False(t, allowed)
+	assert.Equal(t, "1", rec.Header().Get(HeaderXRateLimitLimit))
+	assert.Equal(t, "0", rec.Header().Get(HeaderXRateLimitRemaining))
+	assert.Empty(t, rec.Header().Get(echo.HeaderRetryAfter))
+}
+
+func TestRateLimiterMemoryStore_AllowContextConcurrentDeniedDoesNotStealTokens(t *testing.T) {
+	// Use a slow rate with the default wall clock so denied calls finish well
+	// before a single token refills, exercising the real production path.
+	store := NewRateLimiterMemoryStoreWithConfig(RateLimiterMemoryStoreConfig{
+		Rate:  0.01, // 1 token every 100 seconds
+		Burst: 1,
+	})
+	e := echo.New()
+
+	// Consume the single burst token.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	allowed, err := store.AllowContext(e.NewContext(req, rec), "user")
+	assert.NoError(t, err)
+	assert.True(t, allowed)
+
+	// Hammer AllowContext concurrently while denied.
+	const workers = 32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	retryAfters := make([]string, workers)
+	allowedFlags := make([]bool, workers)
+
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			w := httptest.NewRecorder()
+			ok, callErr := store.AllowContext(e.NewContext(r, w), "user")
+			assert.NoError(t, callErr)
+			allowedFlags[idx] = ok
+			retryAfters[idx] = w.Header().Get(echo.HeaderRetryAfter)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range workers {
+		assert.False(t, allowedFlags[i])
+		secs, parseErr := strconv.Atoi(retryAfters[i])
+		assert.NoError(t, parseErr)
+		assert.Positive(t, secs)
+		assert.LessOrEqual(t, secs, 100, "concurrent denied requests must not inflate Retry-After")
+	}
+
+	// Token balance must not have been driven negative by concurrent denied calls.
+	store.mutex.Lock()
+	tokens := store.visitors["user"].Tokens()
+	store.mutex.Unlock()
+	assert.GreaterOrEqual(t, tokens, 0.0, "denied requests must not leave negative token debt")
 }
