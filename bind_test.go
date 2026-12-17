@@ -393,7 +393,50 @@ func TestBindUnmarshalParamAnonymousFieldPtrNil(t *testing.T) {
 	}{}
 	err := c.Bind(&result)
 	if assert.NoError(t, err) {
+		if assert.NotNil(t, result.Bar) {
+			assert.Equal(t, 1, result.Baz)
+		}
+	}
+}
+
+func TestBindUnmarshalParamAnonymousFieldPtrNilNoMatch(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?other=1", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	result := struct {
+		*Bar
+	}{}
+	err := c.Bind(&result)
+	if assert.NoError(t, err) {
 		assert.Nil(t, result.Bar)
+	}
+}
+
+func TestBindNamedStructPtrFieldWithoutTags(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?baz=42", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	result := struct {
+		Nested *Bar
+	}{}
+	err := c.Bind(&result)
+	if assert.NoError(t, err) {
+		if assert.NotNil(t, result.Nested) {
+			assert.Equal(t, 42, result.Nested.Baz)
+		}
+	}
+
+	reqNoMatch := httptest.NewRequest(http.MethodGet, "/?other=42", nil)
+	recNoMatch := httptest.NewRecorder()
+	cNoMatch := e.NewContext(reqNoMatch, recNoMatch)
+	resultNoMatch := struct {
+		Nested *Bar
+	}{}
+	err = cNoMatch.Bind(&resultNoMatch)
+	if assert.NoError(t, err) {
+		assert.Nil(t, resultNoMatch.Nested)
 	}
 }
 
