@@ -213,6 +213,23 @@ func TestContextTimeoutCanHandleContextDeadlineOnNextHandler(t *testing.T) {
 	assert.Equal(t, "Timeout! change me", err.(*echo.HTTPError).Message)
 }
 
+func TestContextTimeoutRestoresOriginalRequest(t *testing.T) {
+	t.Parallel()
+	m := ContextTimeoutWithConfig(ContextTimeoutConfig{Timeout: time.Second})
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+	original := c.Request()
+
+	err := m(func(c *echo.Context) error {
+		assert.NotSame(t, original, c.Request())
+		return nil
+	})(c)
+
+	assert.NoError(t, err)
+	assert.Same(t, original, c.Request())
+}
+
 func sleepWithContext(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 
