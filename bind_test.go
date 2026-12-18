@@ -440,6 +440,33 @@ func TestBindNamedStructPtrFieldWithoutTags(t *testing.T) {
 	}
 }
 
+func TestBindRecursiveStructPointerNoInfiniteLoop(t *testing.T) {
+	type Node struct {
+		Name string `query:"name"`
+		Next *Node
+	}
+
+	e := New()
+
+	// Zero-value recursive struct with non-matching query must not recurse infinitely.
+	req := httptest.NewRequest(http.MethodGet, "/?other=1", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+	var zero Node
+	if assert.NoError(t, c.Bind(&zero)) {
+		assert.Nil(t, zero.Next)
+		assert.Equal(t, "", zero.Name)
+	}
+
+	// Non-nil pointer cycle must also terminate cleanly.
+	reqMatch := httptest.NewRequest(http.MethodGet, "/?name=alice", nil)
+	cMatch := e.NewContext(reqMatch, httptest.NewRecorder())
+	cyclic := &Node{}
+	cyclic.Next = cyclic
+	if assert.NoError(t, cMatch.Bind(cyclic)) {
+		assert.Equal(t, "alice", cyclic.Name)
+	}
+}
+
 func TestBindUnmarshalParamAnonymousFieldPtrCustomTag(t *testing.T) {
 	e := New()
 	req := httptest.NewRequest(http.MethodGet, `/?bar={"baz":100}&baz=1`, nil)
