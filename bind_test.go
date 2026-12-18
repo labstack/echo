@@ -271,6 +271,51 @@ func TestBindQueryParamsToNonPointer(t *testing.T) {
 	}
 }
 
+func TestBindQueryParamsDirectToNonPointer(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?id=1", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	var err error
+	assert.NotPanics(t, func() {
+		err = BindQueryParams(c, user{})
+	})
+	assert.ErrorContains(t, err, "binding destination must be a non-nil pointer")
+	assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+}
+
+func TestBindQueryParamsToTypedNilPointer(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?id=1", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	var err error
+	assert.NotPanics(t, func() {
+		err = BindQueryParams(c, (*user)(nil))
+	})
+	assert.ErrorContains(t, err, "binding destination must be a non-nil pointer")
+}
+
+// mapFillingJSONSerializer fills a map destination passed by value.
+type mapFillingJSONSerializer struct{ DefaultJSONSerializer }
+
+func (mapFillingJSONSerializer) Deserialize(c *Context, target any) error {
+	target.(map[string]any)["id"] = "1"
+	return nil
+}
+
+func TestBindMapByValueWithCustomJSONSerializer(t *testing.T) {
+	e := New()
+	e.JSONSerializer = mapFillingJSONSerializer{}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"id":"1"}`))
+	req.Header.Set(HeaderContentType, MIMEApplicationJSON)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	dest := map[string]any{}
+	assert.NoError(t, c.Bind(dest))
+	assert.Equal(t, map[string]any{"id": "1"}, dest)
+}
+
 func TestBindQueryParamsCaseInsensitive(t *testing.T) {
 	e := New()
 	req := httptest.NewRequest(http.MethodGet, "/?ID=1&NAME=Jon+Snow", nil)
