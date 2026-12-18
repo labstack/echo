@@ -83,6 +83,12 @@ type Context struct {
 	// &c.dsw around &c.dsw) would make the response writer reference itself.
 	dsw      delayedStatusWriter
 	dswInUse bool
+	// sww is reused by the JSON writes so that reporting a short write does not heap-allocate a
+	// shortWriteWriter. Like dsw, it is guarded by an in-use flag rather than a concrete-type check:
+	// a serializer may wrap c.Response() with SetResponse before re-entering c.JSON, so the current
+	// writer is not necessarily a *shortWriteWriter even while c.sww is active.
+	sww      shortWriteWriter
+	swwInUse bool
 
 	store  map[string]any
 	echo   *Echo
@@ -153,6 +159,8 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
 	c.dswInUse = false
+	c.sww = shortWriteWriter{}
+	c.swwInUse = false
 	c.path = ""
 	c.clearPathValues()
 }
@@ -597,6 +605,39 @@ func writeJSONPHeader(w http.ResponseWriter, code int, callback string) error {
 	return nil
 }
 
+// writeAll writes b through c.response and reports a short write as io.ErrShortWrite
+// instead of silently dropping the bytes the writer did not accept.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
+// serializeJSON runs the configured JSON serializer with the response wrapped in
+// shortWriteWriter so that a short write the serializer ignores (encoding/json
+// discards the byte count) becomes io.ErrShortWrite. The nested-call guard uses
+// swwInUse rather than a concrete-type check: a serializer may wrap c.Response()
+// with SetResponse before re-entering c.JSON, so the current writer is not
+// necessarily a *shortWriteWriter even while c.sww is active.
+func (c *Context) serializeJSON(i any, indent string) error {
+	resp := c.Response()
+	var writer http.ResponseWriter
+	if c.swwInUse {
+		writer = &shortWriteWriter{ResponseWriter: resp}
+	} else {
+		c.swwInUse = true
+		defer func() { c.swwInUse = false }()
+		c.sww = shortWriteWriter{ResponseWriter: resp}
+		writer = &c.sww
+	}
+	c.SetResponse(writer)
+	defer c.SetResponse(resp)
+
+	return c.echo.JSONSerializer.Serialize(c, i, indent)
+}
+
 func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if !isValidJSONPCallback(callback) {
 		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
@@ -620,13 +661,13 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 			}
 		}
 	}()
-	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
+	if err = c.serializeJSON(i, ""); err != nil {
 		return
 	}
 	if err = w.start(); err != nil {
 		return
 	}
-	_, err = resp.Write(jsonpClose)
+	err = c.writeAll(jsonpClose)
 	return
 }
 
@@ -701,17 +742,19 @@ func (c *Context) json(code int, i any, indent string) error {
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
 	// Track use independently of the current writer: a re-entrant serializer can wrap
 	// the active writer with JSONP before calling JSON again.
+	var delayed http.ResponseWriter
 	if c.dswInUse {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
+		delayed = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
 		c.dswInUse = true
 		defer func() { c.dswInUse = false }()
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
-		c.SetResponse(&c.dsw)
+		delayed = &c.dsw
 	}
+	c.SetResponse(delayed)
 	defer c.SetResponse(resp)
 
-	return c.echo.JSONSerializer.Serialize(c, i, indent)
+	return c.serializeJSON(i, indent)
 }
 
 // JSON sends a JSON response with status code.
@@ -748,16 +791,16 @@ func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
 	if err = writeJSONPHeader(c.response, code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(b); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
+	err = c.writeAll(jsonpClose)
 	return
 }
 
@@ -768,7 +811,7 @@ func (c *Context) xml(code int, i any, indent string) (err error) {
 	if indent != "" {
 		enc.Indent("", indent)
 	}
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
 	return enc.Encode(i)
@@ -788,10 +831,10 @@ func (c *Context) XMLPretty(code int, i any, indent string) (err error) {
 func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	c.writeContentType(MIMEApplicationXMLCharsetUTF8)
 	c.response.WriteHeader(code)
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
@@ -799,7 +842,7 @@ func (c *Context) XMLBlob(code int, b []byte) (err error) {
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
