@@ -419,44 +419,34 @@ func TestFormFieldBinderTruncatedMultipartKeepsQueryValues(t *testing.T) {
 func TestFormValuesDuplicateParamsRouting(t *testing.T) {
 	e := echo.NewWithConfig(echo.Config{FormParseMaxMemory: 1 << 20})
 
-	t.Run("POST conflicting duplicate parameters return error", func(t *testing.T) {
-		var body bytes.Buffer
-		w := multipart.NewWriter(&body)
-		require.NoError(t, w.WriteField("name", "Ernest"))
-		require.NoError(t, w.Close())
+	// Whether duplicate non-boundary parameters are accepted depends on the
+	// Go release (Go 1.27.5 checks only boundary), so compare with net/http
+	// on an identical request instead of pinning either outcome.
+	for _, params := range []string{"; a=1; a=2", "; a=1; a=1"} {
+		t.Run("POST duplicate parameters match stdlib"+params, func(t *testing.T) {
+			var body bytes.Buffer
+			w := multipart.NewWriter(&body)
+			require.NoError(t, w.WriteField("name", "Ernest"))
+			require.NoError(t, w.Close())
+			newReq := func() *http.Request {
+				req := httptest.NewRequest(http.MethodPost, "/?id=5", bytes.NewReader(body.Bytes()))
+				req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+params)
+				return req
+			}
 
-		req := httptest.NewRequest(http.MethodPost, "/?name=fromquery", &body)
-		// Conflicting duplicate parameters ("a=1; a=2") are rejected by
-		// mime.ParseMediaType (empty media type) and by ParseMultipartForm.
-		// Routing is on the media-type token, so the error must surface
-		// instead of silently falling through to ParseForm, while the
-		// best-effort FormValue lookup keeps the query value.
-		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=2")
-		c := e.NewContext(req, httptest.NewRecorder())
+			stdReq := newReq()
+			stdErr := stdReq.ParseMultipartForm(1 << 20)
+			c := e.NewContext(newReq(), httptest.NewRecorder())
+			defer cleanupFormMemoryRequest(t, c)
 
-		values, err := c.FormValues()
-		require.Error(t, err)
-		assert.Nil(t, values)
-		assert.Equal(t, "fromquery", c.FormValue("name"))
-	})
-
-	t.Run("POST equal duplicate parameters are parsed", func(t *testing.T) {
-		var body bytes.Buffer
-		w := multipart.NewWriter(&body)
-		require.NoError(t, w.WriteField("name", "Ernest"))
-		require.NoError(t, w.Close())
-
-		req := httptest.NewRequest(http.MethodPost, "/", &body)
-		// Equal-value duplicate parameters ("a=1; a=1") are accepted by
-		// mime.ParseMediaType and net/http, so the body field is returned.
-		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary="+w.Boundary()+"; a=1; a=1")
-		c := e.NewContext(req, httptest.NewRecorder())
-
-		values, err := c.FormValues()
-		require.NoError(t, err)
-		assert.Equal(t, "Ernest", values.Get("name"))
-		assert.Equal(t, "Ernest", c.FormValue("name"))
-	})
+			_, err := c.FormValues()
+			assert.Equal(t, stdErr != nil, err != nil, "echo: %v, net/http: %v", err, stdErr)
+			if stdErr == nil {
+				assert.Equal(t, stdReq.Form.Get("name"), c.FormValue("name"))
+			}
+			assert.Equal(t, "5", c.FormValue("id"))
+		})
+	}
 
 	t.Run("GET returns parse error", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/?name=fromquery", nil)
