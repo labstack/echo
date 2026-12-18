@@ -82,6 +82,20 @@ func TestContextJSONRestoresContentTypeOnSerializationError(t *testing.T) {
 		assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
 	})
 
+	t.Run("keeps content-type when serializer succeeds without writing", func(t *testing.T) {
+		e := New()
+		e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+			return nil
+		}}
+
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		err := c.JSON(http.StatusOK, nil)
+		require.NoError(t, err)
+		assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	})
+
 	t.Run("restores content-type on JSONPretty serialization error", func(t *testing.T) {
 		e := New()
 		e.HTTPErrorHandler = func(c *Context, _ error) {

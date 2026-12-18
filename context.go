@@ -713,19 +713,18 @@ func (c *Context) json(code int, i any, indent string) error {
 		dsw = &c.dsw
 	}
 	c.SetResponse(dsw)
-	defer func() {
-		c.SetResponse(resp)
-		// Restore the header for the error handler if serialization fails before writing.
-		if !dsw.committed {
-			if hasContentType {
-				header[HeaderContentType] = previousContentType
-			} else {
-				header.Del(HeaderContentType)
-			}
-		}
-	}()
+	defer c.SetResponse(resp)
 
-	return c.echo.JSONSerializer.Serialize(c, i, indent)
+	err := c.echo.JSONSerializer.Serialize(c, i, indent)
+	// Restore the header for the error handler if serialization fails before writing.
+	if err != nil && !dsw.committed {
+		if hasContentType {
+			header[HeaderContentType] = previousContentType
+		} else {
+			header.Del(HeaderContentType)
+		}
+	}
+	return err
 }
 
 // JSON sends a JSON response with status code.
