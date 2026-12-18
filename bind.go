@@ -237,8 +237,12 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		return nil
 	}
 	hasFiles := len(dataFiles) > 0
-	typ := reflect.TypeOf(destination).Elem()
-	val := reflect.ValueOf(destination).Elem()
+	rv := reflect.ValueOf(destination)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.New("binding destination must be a non-nil pointer")
+	}
+	typ := rv.Type().Elem()
+	val := rv.Elem()
 
 	// Support binding to limited Map destinations:
 	// - map[string][]string,
