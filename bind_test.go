@@ -393,7 +393,77 @@ func TestBindUnmarshalParamAnonymousFieldPtrNil(t *testing.T) {
 	}{}
 	err := c.Bind(&result)
 	if assert.NoError(t, err) {
+		if assert.NotNil(t, result.Bar) {
+			assert.Equal(t, 1, result.Baz)
+		}
+	}
+}
+
+func TestBindUnmarshalParamAnonymousFieldPtrNilNoMatch(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?other=1", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	result := struct {
+		*Bar
+	}{}
+	err := c.Bind(&result)
+	if assert.NoError(t, err) {
 		assert.Nil(t, result.Bar)
+	}
+}
+
+func TestBindNamedStructPtrFieldWithoutTags(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?baz=42", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	result := struct {
+		Nested *Bar
+	}{}
+	err := c.Bind(&result)
+	if assert.NoError(t, err) {
+		if assert.NotNil(t, result.Nested) {
+			assert.Equal(t, 42, result.Nested.Baz)
+		}
+	}
+
+	reqNoMatch := httptest.NewRequest(http.MethodGet, "/?other=42", nil)
+	recNoMatch := httptest.NewRecorder()
+	cNoMatch := e.NewContext(reqNoMatch, recNoMatch)
+	resultNoMatch := struct {
+		Nested *Bar
+	}{}
+	err = cNoMatch.Bind(&resultNoMatch)
+	if assert.NoError(t, err) {
+		assert.Nil(t, resultNoMatch.Nested)
+	}
+}
+
+func TestBindRecursiveStructPointerNoInfiniteLoop(t *testing.T) {
+	type Node struct {
+		Name string `query:"name"`
+		Next *Node
+	}
+
+	e := New()
+
+	// Zero-value recursive struct with non-matching query must not recurse infinitely.
+	req := httptest.NewRequest(http.MethodGet, "/?other=1", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+	var zero Node
+	if assert.NoError(t, c.Bind(&zero)) {
+		assert.Nil(t, zero.Next)
+		assert.Equal(t, "", zero.Name)
+	}
+
+	// Non-nil pointer cycle must also terminate cleanly.
+	reqMatch := httptest.NewRequest(http.MethodGet, "/?name=alice", nil)
+	cMatch := e.NewContext(reqMatch, httptest.NewRecorder())
+	cyclic := &Node{}
+	cyclic.Next = cyclic
+	if assert.NoError(t, cMatch.Bind(cyclic)) {
+		assert.Equal(t, "alice", cyclic.Name)
 	}
 }
 

@@ -232,13 +232,61 @@ func bindMetaFor(typ reflect.Type) *bindStructMeta {
 }
 
 // bindData will bind data ONLY fields in destination struct that have EXPLICIT tag
+type bindTraversalState struct {
+	visitedPtrs map[uintptr]struct{}
+	activeNil   map[reflect.Type]int
+}
+
 func bindData(destination any, data map[string][]string, tag string, dataFiles map[string][]*multipart.FileHeader) error {
+	_, err := bindDataWithMatch(destination, data, tag, dataFiles, &bindTraversalState{
+		visitedPtrs: make(map[uintptr]struct{}),
+		activeNil:   make(map[reflect.Type]int),
+	})
+	return err
+}
+
+func bindStructPointerField(structField reflect.Value, data map[string][]string, tag string, dataFiles map[string][]*multipart.FileHeader, state *bindTraversalState) (bool, error) {
+	elemType := structField.Type().Elem()
+	if structField.IsNil() {
+		if state.activeNil[elemType] > 0 {
+			return false, nil
+		}
+		tmp := reflect.New(elemType)
+		if _, ok := tmp.Interface().(BindUnmarshaler); ok {
+			return false, nil
+		}
+		state.activeNil[elemType]++
+		matched, err := bindDataWithMatch(tmp.Interface(), data, tag, dataFiles, state)
+		state.activeNil[elemType]--
+		if err != nil {
+			return false, err
+		}
+		if matched {
+			structField.Set(tmp)
+		}
+		return matched, nil
+	}
+	if _, ok := structField.Interface().(BindUnmarshaler); ok {
+		return false, nil
+	}
+	return bindDataWithMatch(structField.Interface(), data, tag, dataFiles, state)
+}
+
+func bindDataWithMatch(destination any, data map[string][]string, tag string, dataFiles map[string][]*multipart.FileHeader, state *bindTraversalState) (bool, error) {
 	if destination == nil || (len(data) == 0 && len(dataFiles) == 0) {
-		return nil
+		return false, nil
 	}
 	hasFiles := len(dataFiles) > 0
-	typ := reflect.TypeOf(destination).Elem()
-	val := reflect.ValueOf(destination).Elem()
+	destVal := reflect.ValueOf(destination)
+	if destVal.Kind() == reflect.Pointer && !destVal.IsNil() {
+		ptr := destVal.Pointer()
+		if _, seen := state.visitedPtrs[ptr]; seen {
+			return false, nil
+		}
+		state.visitedPtrs[ptr] = struct{}{}
+	}
+	typ := destVal.Type().Elem()
+	val := destVal.Elem()
 
 	// Support binding to limited Map destinations:
 	// - map[string][]string,
@@ -251,11 +299,12 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		stringType := reflect.TypeFor[string]()
 		bindsSlice := elemType.Kind() == reflect.Slice && reflect.TypeFor[[]string]().AssignableTo(elemType)
 		if !bindsSlice && !stringType.AssignableTo(elemType) {
-			return errUnsupportedBindMapValue
+			return false, errUnsupportedBindMapValue
 		}
 		if val.IsNil() {
 			val.Set(reflect.MakeMap(typ))
 		}
+		matched := false
 		for k, v := range data {
 			// A scalar destination needs a value. Slice destinations can retain
 			// empty slices, which is their existing binding behavior.
@@ -272,44 +321,69 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 				// map[string]any also receives only the first value.
 				val.SetMapIndex(key, reflect.ValueOf(v[0]))
 			}
+			matched = true
 		}
-		return nil
+		return matched, nil
 	}
 
 	// !struct
 	if typ.Kind() != reflect.Struct {
 		if tag == "param" || tag == "query" || tag == "header" {
 			// incompatible type, data is probably to be found in the body
-			return nil
+			return false, nil
 		}
-		return errors.New("binding element must be a struct")
+		return false, errors.New("binding element must be a struct")
 	}
 
+	matched := false
 	meta := bindMetaFor(typ)
 	for fi := range meta.fields { // iterate over all destination fields
 		fm := &meta.fields[fi]
 		structField := val.Field(fm.index)
-		if fm.anonymous {
-			if structField.Kind() == reflect.Pointer && structField.Type().Elem().Kind() == reflect.Struct {
-				structField = structField.Elem()
-			}
-		}
 		if !structField.CanSet() {
 			continue
 		}
 		structFieldKind := structField.Kind()
 		inputFieldName := fm.tagName(tag)
+		if fm.anonymous && structFieldKind == reflect.Pointer && structField.Type().Elem().Kind() == reflect.Struct {
+			if inputFieldName != "" {
+				// if anonymous struct with query/param/form tags, report an error
+				return false, errors.New("query/param/form tags are not allowed with anonymous struct field")
+			}
+			subMatched, err := bindStructPointerField(structField, data, tag, dataFiles, state)
+			if err != nil {
+				return false, err
+			}
+			if subMatched {
+				matched = true
+			}
+			continue
+		}
 		if fm.anonymous && structFieldKind == reflect.Struct && inputFieldName != "" {
 			// if anonymous struct with query/param/form tags, report an error
-			return errors.New("query/param/form tags are not allowed with anonymous struct field")
+			return false, errors.New("query/param/form tags are not allowed with anonymous struct field")
 		}
 
 		if inputFieldName == "" {
+			if structFieldKind == reflect.Pointer && structField.Type().Elem().Kind() == reflect.Struct {
+				subMatched, err := bindStructPointerField(structField, data, tag, dataFiles, state)
+				if err != nil {
+					return false, err
+				}
+				if subMatched {
+					matched = true
+				}
+				continue
+			}
 			// If tag is nil, we inspect if the field is a not BindUnmarshaler struct and try to bind data into it (might contain fields with tags).
 			// structs that implement BindUnmarshaler are bound only when they have explicit tag
 			if _, ok := structField.Addr().Interface().(BindUnmarshaler); !ok && structFieldKind == reflect.Struct {
-				if err := bindData(structField.Addr().Interface(), data, tag, dataFiles); err != nil {
-					return err
+				subMatched, err := bindDataWithMatch(structField.Addr().Interface(), data, tag, dataFiles, state)
+				if err != nil {
+					return false, err
+				}
+				if subMatched {
+					matched = true
 				}
 			}
 			// does not have explicit tag and is not an ordinary struct - so move to next field
@@ -318,9 +392,10 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 
 		if hasFiles {
 			if ok, err := isFieldMultipartFile(structField.Type()); err != nil {
-				return err
+				return false, err
 			} else if ok {
 				if ok := setMultipartFileHeaderTypes(structField, inputFieldName, dataFiles); ok {
+					matched = true
 					continue
 				}
 			}
@@ -362,15 +437,17 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		// try unmarshalling first, in case we're dealing with an alias to an array type
 		if ok, err := unmarshalInputsToField(fm.fieldKind, inputValue, structField); ok {
 			if err != nil {
-				return fmt.Errorf("%s: %w", inputFieldName, err)
+				return false, fmt.Errorf("%s: %w", inputFieldName, err)
 			}
+			matched = true
 			continue
 		}
 
 		if ok, err := unmarshalInputToField(fm.fieldKind, inputValue[0], structField, fm.formatTag); ok {
 			if err != nil {
-				return fmt.Errorf("%s: %w", inputFieldName, err)
+				return false, fmt.Errorf("%s: %w", inputFieldName, err)
 			}
+			matched = true
 			continue
 		}
 
@@ -387,18 +464,20 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 			slice := reflect.MakeSlice(structField.Type(), numElems, numElems)
 			for j := range numElems {
 				if err := setWithProperType(sliceOf, inputValue[j], slice.Index(j)); err != nil {
-					return fmt.Errorf("%s: %w", inputFieldName, err)
+					return false, fmt.Errorf("%s: %w", inputFieldName, err)
 				}
 			}
 			structField.Set(slice)
+			matched = true
 			continue
 		}
 
 		if err := setWithProperType(structFieldKind, inputValue[0], structField); err != nil {
-			return fmt.Errorf("%s: %w", inputFieldName, err)
+			return false, fmt.Errorf("%s: %w", inputFieldName, err)
 		}
+		matched = true
 	}
-	return nil
+	return matched, nil
 }
 
 func setWithProperType(valueKind reflect.Kind, val string, structField reflect.Value) error {
