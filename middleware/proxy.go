@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math/rand"
 	"net"
 	"net/http"
@@ -66,6 +65,10 @@ type ProxyConfig struct {
 
 	// Rewrite defines URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, a rule without wildcards wins over every wildcard rule and
+	// every regex rule; otherwise the rule with the longest pattern wins, counting a plain
+	// rule's length without '*' and a regex rule's full source. Remaining ties are broken
+	// deterministically, so the outcome does not depend on map iteration order.
 	// Examples:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",
@@ -75,6 +78,14 @@ type ProxyConfig struct {
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
 	// Every capture group in the values can be retrieved by index e.g. $1, $2 and so on.
+	// Every regex rule counts as a wildcard rule, so a plain rule without wildcards wins over
+	// any regex rule. Among regex rules, and between regex rules and plain wildcard rules, the
+	// rule with the longest pattern text wins: a regex counts its full source, a plain rule its
+	// length without '*'. For example, for the request "/api/users", "^/api/users.*$" wins over
+	// "^/api/users$". Remaining ties are broken deterministically, so the outcome does not
+	// depend on map iteration order. Two regex rules with identical source text and different
+	// options (for example Longest()) are not distinguished by the ordering; only their
+	// targets break the tie.
 	// Example:
 	// "^/old/[0.9]+/":     "/new",
 	// "^/api/.+?/(.*)":    "/v2/$1",
@@ -274,11 +285,9 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 		}
 	}
 
-	if config.Rewrite != nil {
-		if config.RegexRewrite == nil {
-			config.RegexRewrite = make(map[*regexp.Regexp]string)
-		}
-		maps.Copy(config.RegexRewrite, rewriteRulesRegex(config.Rewrite))
+	var rewriteRules []rewriteRule
+	if config.Rewrite != nil || config.RegexRewrite != nil {
+		rewriteRules = orderedRewriteRules(append(plainRewriteRules(config.Rewrite), regexRewriteRules(config.RegexRewrite)...))
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -296,7 +305,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if routed && hasDotSegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
-			if err := rewriteURL(config.RegexRewrite, req, routed); err != nil {
+			if err := rewriteURL(rewriteRules, req, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 
