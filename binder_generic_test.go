@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -278,6 +279,18 @@ func TestGenericFormHelpersMalformedBodyReturns400(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, StatusCode(err))
 		assert.Contains(t, err.Error(), "failed to parse form values, key: a")
 	})
+}
+
+func TestGenericFormHelpersKeepBodyErrorStatus(t *testing.T) {
+	// middleware.BodyLimit makes the body reader return ErrStatusRequestEntityTooLarge
+	// once the limit is exceeded; that status must not be replaced by 400.
+	req := httptest.NewRequest(http.MethodPost, "/", iotest.ErrReader(ErrStatusRequestEntityTooLarge))
+	req.Header.Set(HeaderContentType, MIMEApplicationForm)
+
+	_, err := FormValue[string](NewContext(req, nil), "a")
+	assert.Error(t, err)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, StatusCode(err))
+	assert.Contains(t, err.Error(), "failed to parse form value, key: a")
 }
 
 func TestFormValue_UnsupportedType(t *testing.T) {

@@ -214,7 +214,7 @@ func FormValue[T any](c *Context, key string, opts ...any) (T, error) {
 	formValues, err := c.FormValues()
 	if err != nil {
 		var zero T
-		return zero, ErrBadRequest.Wrap(fmt.Errorf("failed to parse form value, key: %s, err: %w", key, err))
+		return zero, wrapBindBodyError(fmt.Errorf("failed to parse form value, key: %s, err: %w", key, err))
 	}
 	values, ok := formValues[key]
 	if !ok {
@@ -249,7 +249,7 @@ func FormValueOr[T any](c *Context, key string, defaultValue T, opts ...any) (T,
 	formValues, err := c.FormValues()
 	if err != nil {
 		var zero T
-		return zero, ErrBadRequest.Wrap(fmt.Errorf("failed to parse form value, key: %s, err: %w", key, err))
+		return zero, wrapBindBodyError(fmt.Errorf("failed to parse form value, key: %s, err: %w", key, err))
 	}
 	values, ok := formValues[key]
 	if !ok {
@@ -273,7 +273,7 @@ func FormValueOr[T any](c *Context, key string, defaultValue T, opts ...any) (T,
 func FormValues[T any](c *Context, key string, opts ...any) ([]T, error) {
 	formValues, err := c.FormValues()
 	if err != nil {
-		return nil, ErrBadRequest.Wrap(fmt.Errorf("failed to parse form values, key: %s, err: %w", key, err))
+		return nil, wrapBindBodyError(fmt.Errorf("failed to parse form values, key: %s, err: %w", key, err))
 	}
 	values, ok := formValues[key]
 	if !ok {
@@ -300,7 +300,7 @@ func FormValues[T any](c *Context, key string, opts ...any) ([]T, error) {
 func FormValuesOr[T any](c *Context, key string, defaultValue []T, opts ...any) ([]T, error) {
 	formValues, err := c.FormValues()
 	if err != nil {
-		return nil, ErrBadRequest.Wrap(fmt.Errorf("failed to parse form values, key: %s, err: %w", key, err))
+		return nil, wrapBindBodyError(fmt.Errorf("failed to parse form values, key: %s, err: %w", key, err))
 	}
 	values, ok := formValues[key]
 	if !ok {
