@@ -143,7 +143,7 @@ type ipChecker struct {
 // TrustOption is config for which IP address to trust
 type TrustOption func(*ipChecker)
 
-// TrustLoopback configures if you trust loopback address (default: true).
+// TrustLoopback configures if you trust loopback addresses and unix socket peers (default: true).
 func TrustLoopback(v bool) TrustOption {
 	return func(c *ipChecker) {
 		c.trustLoopback = v
@@ -229,12 +229,12 @@ func stripIPv6Zone(host string) string {
 
 // ExtractIPFromRealIPHeader extracts IP address using `x-real-ip` header.
 // Use this if you put proxy which uses this header.
+// Unix socket peers are trusted according to TrustLoopback (default: true).
 func ExtractIPFromRealIPHeader(options ...TrustOption) IPExtractor {
 	checker := newIPChecker(options)
 	return func(req *http.Request) string {
 		directIP := extractIP(req)
-		peerIP := net.ParseIP(directIP)
-		if peerIP == nil || !checker.trust(peerIP) {
+		if !isTrustedPeer(req.RemoteAddr, checker) {
 			return directIP
 		}
 
@@ -253,6 +253,7 @@ func ExtractIPFromRealIPHeader(options ...TrustOption) IPExtractor {
 // ExtractIPFromXFFHeader extracts IP address using `x-forwarded-for` header.
 // Use this if you put proxy which uses this header.
 // This returns nearest untrustable IP. If all IPs are trustable, returns furthest one (i.e.: XFF[0]).
+// Unix socket peers are trusted according to TrustLoopback (default: true).
 func ExtractIPFromXFFHeader(options ...TrustOption) IPExtractor {
 	checker := newIPChecker(options)
 	return func(req *http.Request) string {
@@ -261,7 +262,14 @@ func ExtractIPFromXFFHeader(options ...TrustOption) IPExtractor {
 		if len(xffs) == 0 {
 			return directIP
 		}
-		ips := append(strings.Split(strings.Join(xffs, ","), ","), directIP)
+		ips := strings.Split(strings.Join(xffs, ","), ",")
+		if directIP == "" {
+			if !isTrustedPeer(req.RemoteAddr, checker) {
+				return directIP
+			}
+		} else {
+			ips = append(ips, directIP)
+		}
 		for i := len(ips) - 1; i >= 0; i-- {
 			ips[i] = strings.TrimSpace(ips[i])
 			ips[i] = strings.TrimPrefix(ips[i], "[")

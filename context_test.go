@@ -1729,6 +1729,28 @@ func TestContext_RealIP(t *testing.T) {
 			},
 			expect: "2001:db8::113:199",
 		},
+		{
+			name:            "ip from X-Real-IP header over unix socket",
+			givenIPExtrator: ExtractIPFromRealIPHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.199"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
+		},
+		{
+			name:            "ip from X-Forwarded-For header over unix socket",
+			givenIPExtrator: ExtractIPFromXFFHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.199, 10.0.0.1"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -879,3 +879,72 @@ func TestExtractIPZonedPeerWithoutPort(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyIPWithUnixSocketPeer(t *testing.T) {
+	remoteAddrs := []struct {
+		name string
+		addr string
+	}{
+		{name: "Linux unnamed socket", addr: "@"},
+		{name: "Linux abstract socket", addr: "@client"},
+		{name: "bound socket path", addr: "/tmp/proxy.sock"},
+		{name: "empty remote address", addr: ""},
+	}
+	extractors := []struct {
+		name    string
+		extract func(...TrustOption) IPExtractor
+		header  string
+		value   string
+	}{
+		{
+			name:    "xff",
+			extract: ExtractIPFromXFFHeader,
+			header:  HeaderXForwardedFor,
+			value:   "203.0.113.5, 10.0.0.1",
+		},
+		{
+			name:    "real-ip",
+			extract: ExtractIPFromRealIPHeader,
+			header:  HeaderXRealIP,
+			value:   "203.0.113.5",
+		},
+	}
+
+	for _, tc := range extractors {
+		for _, remote := range remoteAddrs {
+			t.Run(tc.name+"/"+remote.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.RemoteAddr = remote.addr
+				req.Header.Set(tc.header, tc.value)
+				assert.Equal(t, "203.0.113.5", tc.extract()(req))
+			})
+		}
+		t.Run(tc.name+"/loopback disabled", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			req.Header.Set(tc.header, tc.value)
+			assert.Equal(t, "", tc.extract(TrustLoopback(false))(req))
+		})
+		t.Run(tc.name+"/all forwarded hops trusted", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			if tc.header == HeaderXForwardedFor {
+				req.Header.Set(tc.header, "10.0.0.1, 10.0.0.2")
+			} else {
+				req.Header.Set(tc.header, "10.0.0.1")
+			}
+			assert.Equal(t, "10.0.0.1", tc.extract()(req))
+		})
+		t.Run(tc.name+"/invalid header", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			req.Header.Set(tc.header, "not-an-ip")
+			assert.Equal(t, "", tc.extract()(req))
+		})
+		t.Run(tc.name+"/no header", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			assert.Equal(t, "", tc.extract()(req))
+		})
+	}
+}
