@@ -593,6 +593,52 @@ func TestContextXMLHTTPFlushPinsContentType(t *testing.T) {
 	assert.NotContains(t, string(body), "Internal Server Error")
 }
 
+type xmlWrappedResponse struct {
+	http.ResponseWriter
+}
+
+// xmlNestedThroughWrapper replaces the active response with a wrapper and then
+// calls c.XML again, the way a marshaler that decorates the response would.
+type xmlNestedThroughWrapper struct {
+	c *Context
+}
+
+func (x xmlNestedThroughWrapper) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	orig := x.c.Response()
+	x.c.SetResponse(xmlWrappedResponse{orig})
+	err := x.c.XML(http.StatusOK, user{ID: 1, Name: "Jon Snow"})
+	x.c.SetResponse(orig)
+	if err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLNestedThroughReplacedResponse(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusOK, xmlNestedThroughWrapper{c: c})
+	})
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("nested XML call through a replaced response writer did not return")
+	}
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Contains(t, rec.Body.String(), userXML)
+	assert.Contains(t, rec.Body.String(), "<xmlNestedThroughWrapper>ok</xmlNestedThroughWrapper>")
+	assert.NotContains(t, rec.Body.String(), "Internal Server Error")
+}
+
 func TestContextXMLWithEmptyIntent(t *testing.T) {
 	e := New()
 	rec := httptest.NewRecorder()
