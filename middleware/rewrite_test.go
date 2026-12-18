@@ -276,6 +276,8 @@ func TestEchoRewriteWithRegexRules(t *testing.T) {
 		RegexRules: map[*regexp.Regexp]string{
 			regexp.MustCompile("^/x/.+?/(.*)"):   "/v4/$1",
 			regexp.MustCompile("^/y/(.+?)/(.*)"): "/v5/$2/$1",
+			regexp.MustCompile("^/api/users$"):   "/exact-regex",
+			regexp.MustCompile("^/api/users.*$"): "/longer-regex",
 		},
 	}))
 
@@ -293,6 +295,8 @@ func TestEchoRewriteWithRegexRules(t *testing.T) {
 		{"/c/ignore1/test/this", "/v3/test/this"},
 		{"/x/ignore/test", "/v4/test"},
 		{"/y/foo/bar", "/v5/bar/foo"},
+		// every regex rule counts as a wildcard rule, so the longer source wins
+		{"/api/users", "/longer-regex"},
 	}
 
 	for _, tc := range testCases {
