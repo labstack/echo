@@ -38,6 +38,7 @@ func NewResponse(w http.ResponseWriter, logger *slog.Logger) (r *Response) {
 }
 
 // Before registers a function which is called just before the response (status) is written.
+// Automatic HEAD responses infer Content-Length and Content-Type after these callbacks run.
 func (r *Response) Before(fn func()) {
 	r.beforeFuncs = append(r.beforeFuncs, fn)
 }
@@ -338,36 +339,31 @@ func (w *headResponseWriter) Unwrap() http.ResponseWriter {
 	return w.rw
 }
 
-func (w *headResponseWriter) sniffContentType(status int) {
+func (w *headResponseWriter) inferHeaders(status int) {
 	dst := w.rw.Header()
+	if statusMustNotHaveBody(status) || dst.Get("Transfer-Encoding") != "" {
+		return
+	}
+	if dst.Get(HeaderContentLength) == "" {
+		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
+	}
 	_, hasContentType := dst[HeaderContentType]
-	if !hasContentType && len(w.sniffBuf) > 0 &&
-		dst.Get(HeaderContentEncoding) == "" && dst.Get("Transfer-Encoding") == "" &&
-		!statusMustNotHaveBody(status) {
+	if !hasContentType && len(w.sniffBuf) > 0 && dst.Get(HeaderContentEncoding) == "" {
 		dst.Set(HeaderContentType, http.DetectContentType(w.sniffBuf))
 	}
 }
 
 func (w *headResponseWriter) commit() {
-	dst := w.rw.Header()
-	if w.wroteStatus &&
-		dst.Get(HeaderContentLength) == "" &&
-		dst.Get("Transfer-Encoding") == "" &&
-		!statusMustNotHaveBody(w.status) {
-		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
-	}
-
 	// "commit" the Response only when the headers were written otherwise the Echo errorhandler cannot properly handle errors
 	if w.wroteStatus {
 		// WriteHeader set Committed=true early so route middleware could observe it.
 		// Reset it here so *Response.WriteHeader can fire beforeFuncs and reach the transport.
 		if r, err := UnwrapResponse(w.rw); err == nil {
 			r.Committed = false
-			// Sniff after application Before hooks, just as net/http does for GET.
-			// The hook also observes any final status chosen by those callbacks.
-			r.Before(func() { w.sniffContentType(r.Status) })
+			// Use the final status and headers chosen by application Before hooks.
+			r.Before(func() { w.inferHeaders(r.Status) })
 		} else {
-			w.sniffContentType(w.status)
+			w.inferHeaders(w.status)
 		}
 		w.rw.WriteHeader(w.status)
 		// Fire After hooks on the underlying *Response so that middleware such as

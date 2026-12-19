@@ -67,6 +67,62 @@ func TestRouterAutoHandleHEAD_BeforeSniffContentType(t *testing.T) {
 	}
 }
 
+func TestRouterAutoHandleHEAD_BeforeContentLength(t *testing.T) {
+	e := NewWithConfig(Config{Router: NewRouter(RouterConfig{AutoHandleHEAD: true})})
+	e.GET("/", func(c *Context) error {
+		res, err := UnwrapResponse(c.Response())
+		if err != nil {
+			return err
+		}
+		res.Before(func() { res.Header().Del(HeaderContentLength) })
+		res.Header().Set(HeaderContentLength, "100")
+		return c.String(http.StatusOK, "hello")
+	})
+	server := httptest.NewServer(e)
+	defer server.Close()
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, err := http.NewRequest(method, server.URL, nil)
+		require.NoError(t, err)
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, res.Body.Close())
+		require.NoError(t, err)
+		require.Equal(t, "5", res.Header.Get(HeaderContentLength), method)
+		if method == http.MethodHead {
+			require.Empty(t, body)
+		} else {
+			require.Equal(t, "hello", string(body))
+		}
+	}
+}
+
+func TestHeadResponseWriter_ContentLengthAfterBefore(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		hook   func(*Response)
+		want   string
+	}{
+		{"body allowed", http.StatusNoContent, func(r *Response) { r.Status = http.StatusOK }, "5"},
+		{"bodyless", http.StatusOK, func(r *Response) { r.Status = http.StatusNoContent }, ""},
+		{"transfer encoding", http.StatusOK, func(r *Response) { r.Header().Set("Transfer-Encoding", "chunked") }, ""},
+		{"explicit length", http.StatusOK, func(r *Response) { r.Header().Set(HeaderContentLength, "42") }, "42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			res := NewResponse(rec, New().Logger)
+			res.Before(func() { tc.hook(res) })
+			w := &headResponseWriter{rw: res}
+			w.WriteHeader(tc.status)
+			_, err := io.WriteString(w, "hello")
+			require.NoError(t, err)
+			w.commit()
+			require.Equal(t, tc.want, rec.Result().Header.Get(HeaderContentLength))
+		})
+	}
+}
+
 func TestRouterAutoHandleHEAD_BeforeHookOrder(t *testing.T) {
 	e := NewWithConfig(Config{Router: NewRouter(RouterConfig{AutoHandleHEAD: true})})
 	e.GET("/", func(c *Context) error {
