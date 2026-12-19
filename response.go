@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 )
 
@@ -24,6 +23,8 @@ type Response struct {
 	beforeFuncs []func()
 	// afterFuncs are functions that are called just after the response is written. During every `Write` method call.
 	afterFuncs []func()
+	// pendingHead holds the metadata for a HEAD response until middleware forwards its status.
+	pendingHead *headResponseWriter
 	// writingHeader is true while WriteHeader runs the Before callbacks.
 	writingHeader bool
 	// flushPending records a Flush requested while the header was being written.
@@ -72,8 +73,14 @@ func (r *Response) WriteHeader(code int) {
 			r.flushPending = false
 		}
 	}()
+	// Consume the pending HEAD even if a Before hook panics and the error handler retries.
+	head := r.pendingHead
+	r.pendingHead = nil
 	for _, fn := range r.beforeFuncs {
 		fn()
+	}
+	if head != nil {
+		head.inferHeaders(r.Header(), r.Status)
 	}
 	r.ResponseWriter.WriteHeader(r.Status)
 	r.Committed = true
@@ -159,6 +166,7 @@ func (r *Response) Unwrap() http.ResponseWriter {
 func (r *Response) reset(w http.ResponseWriter) {
 	r.beforeFuncs = nil
 	r.afterFuncs = nil
+	r.pendingHead = nil
 	r.ResponseWriter = w
 	r.Size = 0
 	r.Status = http.StatusOK
@@ -340,8 +348,7 @@ func (w *headResponseWriter) Unwrap() http.ResponseWriter {
 	return w.rw
 }
 
-func (w *headResponseWriter) inferHeaders(status int) {
-	dst := w.rw.Header()
+func (w *headResponseWriter) inferHeaders(dst http.Header, status int) {
 	if statusMustNotHaveBody(status) || dst.Get("Transfer-Encoding") != "" {
 		return
 	}
@@ -362,14 +369,9 @@ func (w *headResponseWriter) commit() {
 		// Reset it here so *Response.WriteHeader can fire beforeFuncs and reach the transport.
 		if r, err := UnwrapResponse(w.rw); err == nil {
 			r.Committed = false
-			// Use the final status and headers chosen by application Before hooks.
-			index := len(r.beforeFuncs)
-			r.Before(func() { w.inferHeaders(r.Status) })
-			// A panic can leave the same Response available for an error response.
-			// Remove only our hook, preserving any hooks the application added.
-			defer func() { r.beforeFuncs = slices.Delete(r.beforeFuncs, index, index+1) }()
+			r.pendingHead = w
 		} else {
-			w.inferHeaders(w.status)
+			w.inferHeaders(w.Header(), w.status)
 		}
 		w.rw.WriteHeader(w.status)
 		// Fire After hooks on the underlying *Response so that middleware such as

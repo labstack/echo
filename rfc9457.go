@@ -118,7 +118,7 @@ func ProblemDetailsHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 			problem.Title = http.StatusText(problem.Status)
 		}
 
-		clearRepresentationHeaders(c.Response().Header())
+		clearRepresentationHeaders(c)
 		c.Response().Header().Set(HeaderContentType, MIMEApplicationProblemJSON)
 
 		var cErr error

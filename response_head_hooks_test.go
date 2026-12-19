@@ -5,12 +5,65 @@ package echo
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+type headHeaderBuffer struct {
+	*httptest.ResponseRecorder
+	dst http.ResponseWriter
+}
+
+func (w *headHeaderBuffer) Unwrap() http.ResponseWriter { return w.dst }
+
+func TestRouterAutoHandleHEAD_BufferedHeaders(t *testing.T) {
+	e := NewWithConfig(Config{Router: NewRouter(RouterConfig{AutoHandleHEAD: true})})
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			buf := &headHeaderBuffer{httptest.NewRecorder(), c.Response()}
+			c.SetResponse(buf)
+			err := next(c)
+			c.SetResponse(buf.dst)
+			if err != nil {
+				return err
+			}
+			switch c.Request().URL.Path {
+			case "/discard":
+				return ErrBadRequest
+			case "/handle":
+				e.HTTPErrorHandler(c, ErrBadRequest)
+				return nil
+			}
+			maps.Copy(buf.dst.Header(), buf.Header())
+			c.orgResponse.Before(func() { buf.dst.Header().Del(HeaderContentLength) })
+			buf.dst.WriteHeader(buf.Code)
+			return nil
+		}
+	})
+	e.GET("/:path", func(c *Context) error {
+		c.Response().Header().Set(HeaderContentLength, "100")
+		_, err := io.WriteString(c.Response(), "hello")
+		return err
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/forward", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "5", rec.Result().Header.Get(HeaderContentLength))
+	require.Equal(t, "text/plain; charset=utf-8", rec.Result().Header.Get(HeaderContentType))
+
+	for _, path := range []string{"/discard", "/handle"} {
+		rec = httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code, path)
+		require.NotContains(t, rec.Result().Header, HeaderContentLength, path)
+		require.NotContains(t, rec.Result().Header, HeaderContentType, path)
+	}
+}
 
 func TestRouterAutoHandleHEAD_BeforeSniffContentType(t *testing.T) {
 	for _, tc := range []struct {

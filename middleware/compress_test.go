@@ -445,6 +445,37 @@ func TestGzip_PreservesEncodedResponseOnWriteOrFlush(t *testing.T) {
 	}
 }
 
+func TestGzip_AutoHEADBelowMinLength(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{Router: echo.NewRouter(echo.RouterConfig{AutoHandleHEAD: true})})
+	e.Use(GzipWithConfig(GzipConfig{MinLength: 100}))
+	e.GET("/", func(c *echo.Context) error {
+		_, err := io.WriteString(c.Response(), "hello")
+		return err
+	})
+	server := httptest.NewServer(e)
+	defer server.Close()
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, err := http.NewRequest(method, server.URL, nil)
+		require.NoError(t, err)
+		req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, res.Body.Close())
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, res.StatusCode, method)
+		assert.Empty(t, res.Header.Get(echo.HeaderContentEncoding), method)
+		assert.Equal(t, "5", res.Header.Get(echo.HeaderContentLength), method)
+		assert.Equal(t, "text/plain; charset=utf-8", res.Header.Get(echo.HeaderContentType), method)
+		if method == http.MethodHead {
+			assert.Empty(t, body)
+		} else {
+			assert.Equal(t, "hello", string(body))
+		}
+	}
+}
+
 func TestGzip_PreservesImplicitHeadEncoding(t *testing.T) {
 	e := echo.New()
 	e.Use(Gzip())
