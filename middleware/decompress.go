@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"compress/gzip"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -64,6 +65,9 @@ func DecompressWithConfig(config DecompressConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts DecompressConfig to middleware or returns an error for invalid configuration
 func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+	if config.MaxDecompressedSize < -1 {
+		return nil, errors.New("max decompressed size must be non-negative or -1 to disable limits")
+	}
 	if config.Skipper == nil {
 		config.Skipper = DefaultSkipper
 	}
