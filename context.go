@@ -695,7 +695,9 @@ func (c *Context) json(code int, i any, indent string) error {
 	resp := c.Response()
 	header := resp.Header()
 	previousContentType, hasContentType := header[HeaderContentType]
-	c.writeContentType(MIMEApplicationJSON)
+	if len(previousContentType) == 0 || previousContentType[0] == "" {
+		header.Set(HeaderContentType, MIMEApplicationJSON)
+	}
 
 	// as JSONSerializer.Serialize can fail, and in that case we need to delay sending status code to the client until
 	// (global) error handler decides correct status code for the error to be sent to the client.
@@ -704,26 +706,32 @@ func (c *Context) json(code int, i any, indent string) error {
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
 	// Track use independently of the current writer: a re-entrant serializer can wrap
 	// the active writer with JSONP before calling JSON again.
-	if c.dswInUse {
+	inUse := c.dswInUse
+	if inUse {
 		dsw = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
 		c.dswInUse = true
-		defer func() { c.dswInUse = false }()
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
 		dsw = &c.dsw
 	}
-	c.SetResponse(dsw)
-	defer c.SetResponse(resp)
-
-	err := c.echo.JSONSerializer.Serialize(c, i, indent)
-	// Restore the header for the error handler if serialization fails before writing.
-	if err != nil && !dsw.committed {
+	serialized := false
+	defer func() {
+		c.dswInUse = inUse
+		// Restore the header if serialization failed or panicked before writing.
+		if serialized || dsw.committed {
+			return
+		}
 		if hasContentType {
 			header[HeaderContentType] = previousContentType
 		} else {
 			header.Del(HeaderContentType)
 		}
-	}
+	}()
+	c.SetResponse(dsw)
+	defer c.SetResponse(resp)
+
+	err := c.echo.JSONSerializer.Serialize(c, i, indent)
+	serialized = err == nil
 	return err
 }
 

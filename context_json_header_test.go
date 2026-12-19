@@ -13,6 +13,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestContextJSONSerializerPanic(t *testing.T) {
+	failure := errors.New("serializer panic")
+
+	t.Run("allows a plain text error response", func(t *testing.T) {
+		e := New()
+		e.JSONSerializer = jsonpTestSerializer{serialize: func(*Context) error {
+			panic(failure)
+		}}
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		require.PanicsWithValue(t, failure, func() { _ = c.JSON(http.StatusCreated, nil) })
+		require.NoError(t, c.String(http.StatusInternalServerError, "failed"))
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, MIMETextPlainCharsetUTF8, rec.Result().Header.Get(HeaderContentType))
+	})
+
+	t.Run("restores the previous header before writing", func(t *testing.T) {
+		e := New()
+		e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+			c.Response().Header().Set(HeaderContentType, MIMEApplicationJSON)
+			panic(failure)
+		}}
+		rec := httptest.NewRecorder()
+		rec.Header().Set(HeaderContentType, MIMETextPlainCharsetUTF8)
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		require.PanicsWithValue(t, failure, func() { _ = c.JSONPretty(http.StatusOK, nil, "  ") })
+		assert.Equal(t, MIMETextPlainCharsetUTF8, rec.Header().Get(HeaderContentType))
+	})
+
+	t.Run("keeps the committed header", func(t *testing.T) {
+		e := New()
+		e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+			c.Response().WriteHeader(http.StatusCreated)
+			panic(failure)
+		}}
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		require.PanicsWithValue(t, failure, func() { _ = c.JSON(http.StatusOK, nil) })
+		assert.Equal(t, http.StatusCreated, rec.Code)
+		assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	})
+}
+
 func TestContextJSONRestoresContentTypeOnSerializationError(t *testing.T) {
 	t.Run("deletes unset content-type so error handler sets its own", func(t *testing.T) {
 		e := New()
