@@ -344,7 +344,8 @@ func (w *headResponseWriter) inferHeaders(status int) {
 	if statusMustNotHaveBody(status) || dst.Get("Transfer-Encoding") != "" {
 		return
 	}
-	if dst.Get(HeaderContentLength) == "" {
+	_, hasContentLength := dst[HeaderContentLength]
+	if !hasContentLength {
 		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
 	}
 	_, hasContentType := dst[HeaderContentType]

@@ -68,32 +68,46 @@ func TestRouterAutoHandleHEAD_BeforeSniffContentType(t *testing.T) {
 }
 
 func TestRouterAutoHandleHEAD_BeforeContentLength(t *testing.T) {
-	e := NewWithConfig(Config{Router: NewRouter(RouterConfig{AutoHandleHEAD: true})})
-	e.GET("/", func(c *Context) error {
-		res, err := UnwrapResponse(c.Response())
-		if err != nil {
-			return err
-		}
-		res.Before(func() { res.Header().Del(HeaderContentLength) })
-		res.Header().Set(HeaderContentLength, "100")
-		return c.String(http.StatusOK, "hello")
-	})
-	server := httptest.NewServer(e)
-	defer server.Close()
-	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		req, err := http.NewRequest(method, server.URL, nil)
-		require.NoError(t, err)
-		res, err := server.Client().Do(req)
-		require.NoError(t, err)
-		body, err := io.ReadAll(res.Body)
-		require.NoError(t, res.Body.Close())
-		require.NoError(t, err)
-		require.Equal(t, "5", res.Header.Get(HeaderContentLength), method)
-		if method == http.MethodHead {
-			require.Empty(t, body)
-		} else {
-			require.Equal(t, "hello", string(body))
-		}
+	for _, tc := range []struct {
+		name string
+		hook func(http.Header)
+		want string
+	}{
+		{"deleted", func(h http.Header) { h.Del(HeaderContentLength) }, "5"},
+		{"suppressed", func(h http.Header) { h[HeaderContentLength] = nil }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewWithConfig(Config{Router: NewRouter(RouterConfig{AutoHandleHEAD: true})})
+			e.GET("/", func(c *Context) error {
+				res, err := UnwrapResponse(c.Response())
+				if err != nil {
+					return err
+				}
+				res.Before(func() { tc.hook(res.Header()) })
+				res.Header().Set(HeaderContentLength, "100")
+				return c.String(http.StatusOK, "hello")
+			})
+			server := httptest.NewServer(e)
+			defer server.Close()
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				req, err := http.NewRequest(method, server.URL, nil)
+				require.NoError(t, err)
+				res, err := server.Client().Do(req)
+				require.NoError(t, err)
+				body, err := io.ReadAll(res.Body)
+				require.NoError(t, res.Body.Close())
+				require.NoError(t, err)
+				require.Equal(t, tc.want, res.Header.Get(HeaderContentLength), method)
+				if tc.want == "" {
+					require.NotContains(t, res.Header, HeaderContentLength, method)
+				}
+				if method == http.MethodHead {
+					require.Empty(t, body)
+				} else {
+					require.Equal(t, "hello", string(body))
+				}
+			}
+		})
 	}
 }
 
