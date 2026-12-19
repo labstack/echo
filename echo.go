@@ -459,7 +459,12 @@ func (e *Echo) Router() Router {
 // that encodes the error body sets its own Content-Encoding. Content-Type and
 // validators such as ETag are kept because they can be meant for the error
 // response, for example a vendor media type or a 304.
-func clearRepresentationHeaders(h http.Header) {
+func clearRepresentationHeaders(c *Context) {
+	// Middleware can invoke the error handler before returning to ServeHTTP.
+	if r, _ := UnwrapResponse(c.Response()); r != nil {
+		r.pendingHead = nil
+	}
+	h := c.Response().Header()
 	h.Del(HeaderContentEncoding)
 	h.Del(HeaderContentLength)
 	h.Del(HeaderContentDisposition)
@@ -511,7 +516,7 @@ func DefaultHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 			result = msg
 		}
 
-		clearRepresentationHeaders(c.Response().Header())
+		clearRepresentationHeaders(c)
 
 		var cErr error
 		if c.Request().Method == http.MethodHead { // Issue #608
@@ -854,6 +859,7 @@ func (e *Echo) AcquireContext() *Context {
 // ReleaseContext returns the `Context` instance back to the pool.
 // You must call it after `AcquireContext()`.
 func (e *Echo) ReleaseContext(c *Context) {
+	c.orgResponse.pendingHead = nil
 	e.contextPool.Put(c)
 }
 
@@ -868,7 +874,7 @@ func (e *Echo) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		// Drop the request's path values before pooling so an idle Context does not keep them alive.
 		c.clearPathValues()
-		e.contextPool.Put(c)
+		e.ReleaseContext(c)
 	}()
 
 	c.Reset(r, w)
@@ -884,6 +890,8 @@ func (e *Echo) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
+		// Middleware may discard a buffered HEAD response in favor of an error.
+		c.orgResponse.pendingHead = nil
 		e.HTTPErrorHandler(c, err)
 	}
 }

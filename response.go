@@ -23,6 +23,8 @@ type Response struct {
 	beforeFuncs []func()
 	// afterFuncs are functions that are called just after the response is written. During every `Write` method call.
 	afterFuncs []func()
+	// pendingHead holds the metadata for a HEAD response until middleware forwards its status.
+	pendingHead *headResponseWriter
 	// writingHeader is true while WriteHeader runs the Before callbacks.
 	writingHeader bool
 	// flushPending records a Flush requested while the header was being written.
@@ -38,6 +40,7 @@ func NewResponse(w http.ResponseWriter, logger *slog.Logger) (r *Response) {
 }
 
 // Before registers a function which is called just before the response (status) is written.
+// Automatic HEAD responses infer Content-Length and Content-Type after these callbacks run.
 func (r *Response) Before(fn func()) {
 	r.beforeFuncs = append(r.beforeFuncs, fn)
 }
@@ -70,8 +73,14 @@ func (r *Response) WriteHeader(code int) {
 			r.flushPending = false
 		}
 	}()
+	// Consume the pending HEAD even if a Before hook panics and the error handler retries.
+	head := r.pendingHead
+	r.pendingHead = nil
 	for _, fn := range r.beforeFuncs {
 		fn()
+	}
+	if head != nil {
+		head.inferHeaders(r.Header(), r.Status)
 	}
 	r.ResponseWriter.WriteHeader(r.Status)
 	r.Committed = true
@@ -157,6 +166,7 @@ func (r *Response) Unwrap() http.ResponseWriter {
 func (r *Response) reset(w http.ResponseWriter) {
 	r.beforeFuncs = nil
 	r.afterFuncs = nil
+	r.pendingHead = nil
 	r.ResponseWriter = w
 	r.Size = 0
 	r.Status = http.StatusOK
@@ -338,36 +348,30 @@ func (w *headResponseWriter) Unwrap() http.ResponseWriter {
 	return w.rw
 }
 
-func (w *headResponseWriter) sniffContentType(status int) {
-	dst := w.rw.Header()
+func (w *headResponseWriter) inferHeaders(dst http.Header, status int) {
+	if statusMustNotHaveBody(status) || dst.Get("Transfer-Encoding") != "" {
+		return
+	}
+	_, hasContentLength := dst[HeaderContentLength]
+	if !hasContentLength {
+		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
+	}
 	_, hasContentType := dst[HeaderContentType]
-	if !hasContentType && len(w.sniffBuf) > 0 &&
-		dst.Get(HeaderContentEncoding) == "" && dst.Get("Transfer-Encoding") == "" &&
-		!statusMustNotHaveBody(status) {
+	if !hasContentType && len(w.sniffBuf) > 0 && dst.Get(HeaderContentEncoding) == "" {
 		dst.Set(HeaderContentType, http.DetectContentType(w.sniffBuf))
 	}
 }
 
 func (w *headResponseWriter) commit() {
-	dst := w.rw.Header()
-	if w.wroteStatus &&
-		dst.Get(HeaderContentLength) == "" &&
-		dst.Get("Transfer-Encoding") == "" &&
-		!statusMustNotHaveBody(w.status) {
-		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
-	}
-
 	// "commit" the Response only when the headers were written otherwise the Echo errorhandler cannot properly handle errors
 	if w.wroteStatus {
 		// WriteHeader set Committed=true early so route middleware could observe it.
 		// Reset it here so *Response.WriteHeader can fire beforeFuncs and reach the transport.
 		if r, err := UnwrapResponse(w.rw); err == nil {
 			r.Committed = false
-			// Sniff after application Before hooks, just as net/http does for GET.
-			// The hook also observes any final status chosen by those callbacks.
-			r.Before(func() { w.sniffContentType(r.Status) })
+			r.pendingHead = w
 		} else {
-			w.sniffContentType(w.status)
+			w.inferHeaders(w.Header(), w.status)
 		}
 		w.rw.WriteHeader(w.status)
 		// Fire After hooks on the underlying *Response so that middleware such as
