@@ -39,6 +39,35 @@ func TestRecover(t *testing.T) {
 	assert.Contains(t, buf.String(), "")     // nothing is logged
 }
 
+func TestRecoverAutoHEADBeforePanic(t *testing.T) {
+	e := echo.NewWithConfig(echo.Config{Router: echo.NewRouter(echo.RouterConfig{AutoHandleHEAD: true})})
+	e.Use(Recover())
+	e.GET("/", func(c *echo.Context) error {
+		res, err := echo.UnwrapResponse(c.Response())
+		if err != nil {
+			return err
+		}
+		res.Before(func() {
+			if res.Status == http.StatusOK {
+				res.Before(func() { res.Header().Set("X-Error-Hook", "ran") })
+				panic("failed to commit the original response")
+			}
+		})
+		return c.String(http.StatusOK, "hello")
+	})
+	server := httptest.NewServer(e)
+	defer server.Close()
+
+	res, err := server.Client().Head(server.URL)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.NoError(t, res.Body.Close())
+	assert.Equal(t, http.StatusInternalServerError, res.StatusCode)
+	assert.Equal(t, "ran", res.Header.Get("X-Error-Hook"))
+	assert.NotContains(t, res.Header, echo.HeaderContentLength)
+}
+
 func TestRecoverRestoresStreamContentType(t *testing.T) {
 	e := echo.New()
 	e.Logger = slog.New(&discardHandler{})

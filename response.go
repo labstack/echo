@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 )
 
@@ -362,7 +363,11 @@ func (w *headResponseWriter) commit() {
 		if r, err := UnwrapResponse(w.rw); err == nil {
 			r.Committed = false
 			// Use the final status and headers chosen by application Before hooks.
+			index := len(r.beforeFuncs)
 			r.Before(func() { w.inferHeaders(r.Status) })
+			// A panic can leave the same Response available for an error response.
+			// Remove only our hook, preserving any hooks the application added.
+			defer func() { r.beforeFuncs = slices.Delete(r.beforeFuncs, index, index+1) }()
 		} else {
 			w.inferHeaders(w.status)
 		}
