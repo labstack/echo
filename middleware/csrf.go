@@ -190,7 +190,9 @@ func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			// Fallback to legacy token based CSRF protection
 
 			token := ""
-			if k, err := c.Cookie(config.CookieName); err != nil {
+			if k, err := c.Cookie(config.CookieName); err != nil || k.Value == "" {
+				// An empty cookie value can never validate, so treat it like a
+				// missing cookie instead of reissuing the empty token forever.
 				token = config.Generator() // Generate token
 			} else {
 				token = k.Value // Reuse token

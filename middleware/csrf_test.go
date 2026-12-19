@@ -289,6 +289,15 @@ func TestCSRFWithConfig(t *testing.T) {
 			expectErr:       `code=403, message=invalid csrf token`,
 		},
 		{
+			name: "ok, GET empty cookie token is regenerated",
+			whenHeaders: map[string]string{
+				echo.HeaderCookie: "_csrf=",
+			},
+			whenMethod:           http.MethodGet,
+			expectCookieContains: "_csrf=TESTTOKEN",
+			expectTokenInContext: "TESTTOKEN",
+		},
+		{
 			name: "nok, invalid trusted origin in Config",
 			givenConfig: &CSRFConfig{
 				TrustedOrigins: []string{"http://example.com", "invalid"},
