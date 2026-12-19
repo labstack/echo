@@ -727,3 +727,13 @@ func TestBodyDump_PartialWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestBodyDumpWithConfig_RejectsInvalidNegativeLimits(t *testing.T) {
+	handler := func(*echo.Context, []byte, []byte, error) {}
+
+	_, err := BodyDumpConfig{Handler: handler, MaxRequestBytes: -2}.ToMiddleware()
+	assert.EqualError(t, err, "body dump limits must be non-negative or -1 to disable limits")
+
+	_, err = BodyDumpConfig{Handler: handler, MaxResponseBytes: -2}.ToMiddleware()
+	assert.EqualError(t, err, "body dump limits must be non-negative or -1 to disable limits")
+}

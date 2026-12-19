@@ -72,6 +72,9 @@ func BodyDumpWithConfig(config BodyDumpConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts BodyDumpConfig to middleware or returns an error for invalid configuration
 func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+	if config.MaxRequestBytes < -1 || config.MaxResponseBytes < -1 {
+		return nil, errors.New("body dump limits must be non-negative or -1 to disable limits")
+	}
 	if config.Handler == nil {
 		return nil, errors.New("echo body-dump middleware requires a handler function")
 	}
