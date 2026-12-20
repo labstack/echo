@@ -1223,6 +1223,70 @@ func TestValueBinder_Ints_Types_FailFast(t *testing.T) {
 	assert.EqualError(t, err, fmt.Sprintf(errTmpl, "uint", "Uint"))
 }
 
+func TestValueBinder_Slices_FailFastFalse_AfterPriorError(t *testing.T) {
+	c := createTestContext(
+		"/search?bad=nope&i64=1&i64=2&i32=3&i16=4&i8=5&i=6&u64=7&u32=8&u16=9&u8=10&u=11&b=true&b=false&f64=1.5&f32=2.5&ts=2024-01-02&d=5s&d=10m",
+		nil,
+		nil,
+	)
+
+	var (
+		bad int
+		i64 []int64
+		i32 []int32
+		i16 []int16
+		i8  []int8
+		iv  []int
+		u64 []uint64
+		u32 []uint32
+		u16 []uint16
+		u8  []uint8
+		uv  []uint
+		bv  []bool
+		f64 []float64
+		f32 []float32
+		ts  []time.Time
+		dv  []time.Duration
+	)
+
+	errs := QueryParamsBinder(c).
+		FailFast(false).
+		Int("bad", &bad).
+		Int64s("i64", &i64).
+		Int32s("i32", &i32).
+		Int16s("i16", &i16).
+		Int8s("i8", &i8).
+		Ints("i", &iv).
+		Uint64s("u64", &u64).
+		Uint32s("u32", &u32).
+		Uint16s("u16", &u16).
+		Uint8s("u8", &u8).
+		Uints("u", &uv).
+		Bools("b", &bv).
+		Float64s("f64", &f64).
+		Float32s("f32", &f32).
+		Times("ts", &ts, time.DateOnly).
+		Durations("d", &dv).
+		BindErrors()
+
+	assert.Len(t, errs, 1)
+	assert.Equal(t, []int64{1, 2}, i64)
+	assert.Equal(t, []int32{3}, i32)
+	assert.Equal(t, []int16{4}, i16)
+	assert.Equal(t, []int8{5}, i8)
+	assert.Equal(t, []int{6}, iv)
+	assert.Equal(t, []uint64{7}, u64)
+	assert.Equal(t, []uint32{8}, u32)
+	assert.Equal(t, []uint16{9}, u16)
+	assert.Equal(t, []uint8{10}, u8)
+	assert.Equal(t, []uint{11}, uv)
+	assert.Equal(t, []bool{true, false}, bv)
+	assert.Equal(t, []float64{1.5}, f64)
+	assert.Equal(t, []float32{2.5}, f32)
+	assert.Equal(t, []time.Time{time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)}, ts)
+	assert.Equal(t, []time.Duration{5 * time.Second, 10 * time.Minute}, dv)
+}
+
 func TestValueBinder_Bool(t *testing.T) {
 	var testCases = []struct {
 		name            string
