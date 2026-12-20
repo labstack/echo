@@ -409,6 +409,7 @@ func New() *Echo {
 		Binder:             &DefaultBinder{},
 		JSONSerializer:     &DefaultJSONSerializer{},
 		formParseMaxMemory: defaultMemory,
+		IPExtractor:        LegacyIPExtractor(),
 	}
 
 	e.serveHTTPFunc = e.serveHTTP
