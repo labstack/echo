@@ -632,3 +632,8 @@ func TestIsGzipContentEncoding(t *testing.T) {
 		})
 	}
 }
+
+func TestDecompressWithConfig_RejectsInvalidNegativeLimit(t *testing.T) {
+	_, err := DecompressConfig{MaxDecompressedSize: -2}.ToMiddleware()
+	assert.EqualError(t, err, "max decompressed size must be non-negative or -1 to disable limits")
+}
