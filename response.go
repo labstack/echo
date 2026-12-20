@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -247,7 +248,13 @@ func (w *delayedStatusWriter) Write(data []byte) (int, error) {
 		}
 		w.ResponseWriter.WriteHeader(w.status)
 	}
-	return w.ResponseWriter.Write(data)
+	n, err := w.ResponseWriter.Write(data)
+	if err == nil && n < len(data) {
+		// encoding/json and other serializers discard the byte count, so report
+		// the short write here instead of returning a silent truncation as success.
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (w *delayedStatusWriter) Flush() {

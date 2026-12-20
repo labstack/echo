@@ -636,6 +636,16 @@ func writeJSONPHeader(w http.ResponseWriter, code int, callback string) error {
 	return nil
 }
 
+// writeAll writes b through c.response and reports a short write as io.ErrShortWrite
+// instead of silently dropping the bytes the writer did not accept.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if !isValidJSONPCallback(callback) {
 		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
@@ -665,7 +675,7 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 	if err = w.start(); err != nil {
 		return
 	}
-	_, err = resp.Write(jsonpClose)
+	err = c.writeAll(jsonpClose)
 	return
 }
 
@@ -707,7 +717,12 @@ func (w *jsonpResponseWriter) Write(p []byte) (int, error) {
 	if err := w.start(); err != nil {
 		return 0, err
 	}
-	return w.ResponseWriter.Write(p)
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n < len(p) {
+		// encoding/json discards the byte count, so report the short write here.
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (w *jsonpResponseWriter) WriteHeader(int) {
@@ -787,16 +802,16 @@ func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
 	if err = writeJSONPHeader(c.response, code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(b); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
+	err = c.writeAll(jsonpClose)
 	return
 }
 
@@ -873,10 +888,10 @@ func (c *Context) XMLPretty(code int, i any, indent string) (err error) {
 func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	c.writeContentType(MIMEApplicationXMLCharsetUTF8)
 	c.response.WriteHeader(code)
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
@@ -884,7 +899,7 @@ func (c *Context) XMLBlob(code int, b []byte) (err error) {
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
