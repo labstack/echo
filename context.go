@@ -746,26 +746,47 @@ func (w *jsonpResponseWriter) FlushError() error {
 func (w *jsonpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (c *Context) json(code int, i any, indent string) error {
-	c.writeContentType(MIMEApplicationJSON)
+	resp := c.Response()
+	header := resp.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
+	if len(previousContentType) == 0 || previousContentType[0] == "" {
+		header.Set(HeaderContentType, MIMEApplicationJSON)
+	}
 
 	// as JSONSerializer.Serialize can fail, and in that case we need to delay sending status code to the client until
 	// (global) error handler decides correct status code for the error to be sent to the client.
 	// For that we need to use writer that can store the proposed status code until the first Write is called.
-	resp := c.Response()
+	var dsw *delayedStatusWriter
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
 	// Track use independently of the current writer: a re-entrant serializer can wrap
 	// the active writer with JSONP before calling JSON again.
-	if c.dswInUse {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
+	inUse := c.dswInUse
+	if inUse {
+		dsw = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
 		c.dswInUse = true
-		defer func() { c.dswInUse = false }()
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
-		c.SetResponse(&c.dsw)
+		dsw = &c.dsw
 	}
+	serialized := false
+	defer func() {
+		c.dswInUse = inUse
+		// Restore the header if serialization failed or panicked before writing.
+		if serialized || dsw.committed {
+			return
+		}
+		if hasContentType {
+			header[HeaderContentType] = previousContentType
+		} else {
+			header.Del(HeaderContentType)
+		}
+	}()
+	c.SetResponse(dsw)
 	defer c.SetResponse(resp)
 
-	return c.echo.JSONSerializer.Serialize(c, i, indent)
+	err := c.echo.JSONSerializer.Serialize(c, i, indent)
+	serialized = err == nil
+	return err
 }
 
 // JSON sends a JSON response with status code.
