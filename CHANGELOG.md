@@ -1,6 +1,6 @@
 # Changelog
 
-## v5.5.1 - 2026-12-18
+## v5.5.1 - 2026-12-20
 
 This release changes behavior in several places, listed under **Behavior changes**. Read them before upgrading.
 
@@ -18,6 +18,11 @@ This release changes behavior in several places, listed under **Behavior changes
 * **Gzip middleware:** the original response writer is restored on the context after a compressed response. The pooled gzip writer used to stay installed, so middleware running after Gzip could write to a writer already returned to the pool. In [#3275](https://github.com/labstack/echo/pull/3275).
 * **Extractors:** spaces around the sources in `KeyLookup` and `TokenLookup` are ignored, so `"header:X-API-Key, query:api_key"` reads both sources. In [#3273](https://github.com/labstack/echo/pull/3273).
 * **RequestLogger middleware:** `LogFormValues` reads the form from the current request, so values are logged when a middleware such as `ContextTimeout` replaced the request. In [#3276](https://github.com/labstack/echo/pull/3276).
+* **Response helpers:** `JSON`, `JSONP`, `Blob`, `JSONPBlob`, `XMLBlob` and the XML declaration write return `io.ErrShortWrite` when the response writer accepts fewer bytes than it was given and reports no error. The response used to be cut short silently. In [#3259](https://github.com/labstack/echo/pull/3259).
+* **JSON:** when the serializer fails before writing, `JSON` restores the `Content-Type` that was set before the call, so an error handler that answers in another format no longer sends `application/json`. In [#3277](https://github.com/labstack/echo/pull/3277).
+* **ValueBinder:** with `FailFast(false)`, typed slice methods such as `Ints`, `Int64s`, `Float64s`, `Bools`, `Durations` and `Times` bind valid values after an earlier binding error. They used to stay empty. In [#3183](https://github.com/labstack/echo/pull/3183).
+* **CSRF middleware:** an empty CSRF cookie is replaced with a fresh token. It used to be sent back empty, and every later form submission failed with 403 until the cookie expired. In [#3288](https://github.com/labstack/echo/pull/3288).
+* **BodyDump, Decompress and ContextTimeout middleware:** a limit below -1 (BodyDump, Decompress) or a negative timeout (ContextTimeout) is rejected when the middleware is built. A limit below -1 used to mean unlimited, and a negative timeout expired every request context. In [#3291](https://github.com/labstack/echo/pull/3291), [#3289](https://github.com/labstack/echo/pull/3289) and [#3290](https://github.com/labstack/echo/pull/3290).
 * **Docs:** the CORS comments describe what `AllowMethods` and `AllowHeaders` do when left empty. In [#3181](https://github.com/labstack/echo/pull/3181).
 
 **Behavior changes**
@@ -27,6 +32,8 @@ This release changes behavior in several places, listed under **Behavior changes
 * **Rewrite and Proxy middleware:** overlapping rewrite rules are resolved by precedence. A plain rule without wildcards wins over every wildcard and regex rule; otherwise the rule with the longest pattern wins. A configuration with overlapping rules may now pick a different rule than it usually did before.
 * **Proxy middleware:** with `RetryCount` above zero, `ProxyBalancer.Next` sees the request body wrapped as an `io.ReadCloser`, which hides methods such as `Seek`.
 * **XML:** a custom `MarshalXML` gets a wrapped writer from `c.Response()` during `XML`, as it already did during `JSON`. Use `echo.UnwrapResponse(c.Response())` instead of asserting `c.Response().(*echo.Response)`. When `MarshalXML` calls `XML` again, the inner status is sent, as with `JSON`.
+* **BodyDump, Decompress and ContextTimeout middleware:** the `WithConfig` constructors panic at startup, and `ToMiddleware` returns an error, for a limit below -1 or a negative timeout. Use -1 to turn a limit off.
+* **Response helpers:** a handler that returns the result of `JSON`, `JSONP` or a blob helper now returns `io.ErrShortWrite` after a short write, where it returned `nil`.
 * **Binding:** the generic form helpers return 400 where they returned 500 for a malformed form body.
 
 No new public API, dependency or minimum Go-version changes.
