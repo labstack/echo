@@ -4,12 +4,11 @@
 package middleware
 
 import (
+	"bufio"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math/rand"
 	"net"
 	"net/http"
@@ -23,8 +22,6 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// TODO: Handle TLS proxy
-
 // ProxyConfig defines the config for Proxy middleware.
 type ProxyConfig struct {
 	// Skipper defines a function to skip middleware.
@@ -36,6 +33,11 @@ type ProxyConfig struct {
 
 	// RetryCount defines the number of times a failed proxied request should be retried
 	// using the next available ProxyTarget. Defaults to 0, meaning requests are never retried.
+	// Retrying can repeat upstream side effects; use RetryFilter to select operations that are safe to retry.
+	// Replaying a consumed request body requires the application to set [http.Request.GetBody].
+	// Incoming server requests leave GetBody nil by default.
+	// With retries enabled, even the first [ProxyBalancer.Next] sees the incoming body
+	// (except nil or [http.NoBody]) wrapped as an [io.ReadCloser], hiding methods such as Seek.
 	RetryCount int
 
 	// RetryFilter defines a function used to determine if a failed request to a
@@ -63,6 +65,10 @@ type ProxyConfig struct {
 
 	// Rewrite defines URL path rewrite rules. The values captured in asterisk can be
 	// retrieved by index e.g. $1, $2 and so on.
+	// When several rules match, a rule without wildcards wins over every wildcard rule and
+	// every regex rule; otherwise the rule with the longest pattern wins, counting a plain
+	// rule's length without '*' and a regex rule's full source. Remaining ties are broken
+	// deterministically, so the outcome does not depend on map iteration order.
 	// Examples:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",
@@ -72,6 +78,14 @@ type ProxyConfig struct {
 
 	// RegexRewrite defines rewrite rules using regexp.Rexexp with captures
 	// Every capture group in the values can be retrieved by index e.g. $1, $2 and so on.
+	// Every regex rule counts as a wildcard rule, so a plain rule without wildcards wins over
+	// any regex rule. Among regex rules, and between regex rules and plain wildcard rules, the
+	// rule with the longest pattern text wins: a regex counts its full source, a plain rule its
+	// length without '*'. For example, for the request "/api/users", "^/api/users.*$" wins over
+	// "^/api/users$". Remaining ties are broken deterministically, so the outcome does not
+	// depend on map iteration order. Two regex rules with identical source text and different
+	// options (for example Longest()) are not distinguished by the ordering; only their
+	// targets break the tie.
 	// Example:
 	// "^/old/[0.9]+/":     "/new",
 	// "^/api/.+?/(.*)":    "/v2/$1",
@@ -125,64 +139,6 @@ type roundRobinBalancer struct {
 var DefaultProxyConfig = ProxyConfig{
 	Skipper:    DefaultSkipper,
 	ContextKey: "target",
-}
-
-func proxyRaw(c *echo.Context, t *ProxyTarget, config ProxyConfig) http.Handler {
-	var dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
-	if transport, ok := config.Transport.(*http.Transport); ok {
-		if transport.TLSClientConfig != nil {
-			d := tls.Dialer{
-				Config: transport.TLSClientConfig,
-			}
-			dialFunc = d.DialContext
-		}
-	}
-	if dialFunc == nil {
-		var d net.Dialer
-		dialFunc = d.DialContext
-	}
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		in, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			c.Set("_error", fmt.Errorf("proxy raw, hijack error=%w, url=%s", err, t.URL))
-			return
-		}
-		defer in.Close()
-
-		out, err := dialFunc(c.Request().Context(), "tcp", t.URL.Host)
-		if err != nil {
-			c.Set("_error", echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("proxy raw, dial error=%v, url=%s", err, t.URL)))
-			return
-		}
-		defer out.Close()
-
-		// Write header
-		err = r.Write(out)
-		if err != nil {
-			c.Set("_error", echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("proxy raw, request header copy error=%v, url=%s", err, t.URL)))
-			return
-		}
-
-		errCh := make(chan error, 2)
-		cp := func(dst io.Writer, src io.Reader) {
-			_, copyErr := io.Copy(dst, src)
-			errCh <- copyErr
-		}
-
-		go cp(out, in)
-		go cp(in, out)
-
-		// Wait for BOTH goroutines to complete
-		err1 := <-errCh
-		err2 := <-errCh
-
-		if err1 != nil && err1 != io.EOF {
-			c.Set("_error", fmt.Errorf("proxy raw, copy body error=%w, url=%s", err1, t.URL))
-		} else if err2 != nil && err2 != io.EOF {
-			c.Set("_error", fmt.Errorf("proxy raw, copy body error=%w, url=%s", err2, t.URL))
-		}
-	})
 }
 
 // NewRandomBalancer returns a random proxy balancer.
@@ -289,6 +245,8 @@ func (b *roundRobinBalancer) Next(c *echo.Context) (*ProxyTarget, error) {
 // Proxy returns a Proxy middleware.
 //
 // Proxy middleware forwards the request to upstream server using a configured load balancing technique.
+// The unvalidated Forwarded header is removed; use the sanitized X-Real-IP and
+// X-Forwarded-Proto headers, with Echo's extractors configured for trusted proxies.
 func Proxy(balancer ProxyBalancer) echo.MiddlewareFunc {
 	c := DefaultProxyConfig
 	c.Balancer = balancer
@@ -327,11 +285,9 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 		}
 	}
 
-	if config.Rewrite != nil {
-		if config.RegexRewrite == nil {
-			config.RegexRewrite = make(map[*regexp.Regexp]string)
-		}
-		maps.Copy(config.RegexRewrite, rewriteRulesRegex(config.Rewrite))
+	var rewriteRules []rewriteRule
+	if config.Rewrite != nil || config.RegexRewrite != nil {
+		rewriteRules = orderedRewriteRules(append(plainRewriteRules(config.Rewrite), regexRewriteRules(config.RegexRewrite)...))
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -342,32 +298,40 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 
 			req := c.Request()
 			res := c.Response()
-			if err := rewriteURL(config.RegexRewrite, req); err != nil {
+			// After routing, a "." or ".." segment (also encoded, as %2e) would be resolved later, by a rewrite or by the
+			// upstream, into a path the router never matched, bypassing route and group middleware such as
+			// authentication (GHSA-w5j2-g3fc-pwr6). Before routing (Echo#Pre) there is nothing to bypass.
+			routed := isRouted(c)
+			if routed && hasDotSegment(req.URL.Path) {
+				return config.ErrorHandler(c, echo.ErrBadRequest)
+			}
+			if err := rewriteURL(rewriteRules, req, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 
 			// Always overwrite X-Real-IP. Without Echo#IPExtractor, c.RealIP() is the address of the direct peer, so a
 			// client cannot spoof the IP seen by the upstream. Configure Echo#IPExtractor to trust headers set by proxies.
-			req.Header.Set(echo.HeaderXRealIP, c.RealIP())
+			clientIP := c.RealIP()
+			req.Header.Set(echo.HeaderXRealIP, clientIP)
 			// Always overwrite X-Forwarded-Proto. c.Scheme() uses an incoming X-Forwarded-Proto header only when it comes
 			// from a trusted address (see Echo#SchemeExtractor), so clients cannot spoof the scheme seen by the upstream.
 			// Remove the other scheme headers: X-Forwarded-Proto carries the scheme, and some upstreams (e.g. Rack) would
 			// otherwise trust a client-supplied X-Forwarded-Ssl.
-			req.Header.Set(echo.HeaderXForwardedProto, c.Scheme())
+			scheme := c.Scheme()
+			req.Header.Set(echo.HeaderXForwardedProto, scheme)
 			req.Header.Del(echo.HeaderXForwardedSsl)
 			req.Header.Del(echo.HeaderXForwardedProtocol)
 			req.Header.Del(echo.HeaderXUrlScheme)
-			if c.IsWebSocket() { // For HTTP, this is set by Go HTTP reverse proxy.
-				// Append, not set, to preserve the incoming chain from upstream proxies.
-				prior := req.Header[echo.HeaderXForwardedFor]
-				if len(prior) > 0 {
-					req.Header.Set(echo.HeaderXForwardedFor, strings.Join(prior, ", ")+", "+c.RealIP())
-				} else {
-					req.Header.Set(echo.HeaderXForwardedFor, c.RealIP())
-				}
-			}
+			// Do not forward an unvalidated parallel source of client identity and scheme.
+			req.Header.Del("Forwarded")
 
 			retries := config.RetryCount
+			var incomingBody *proxyRetryBody
+			if retries > 0 && req.Body != nil && req.Body != http.NoBody {
+				incomingBody = &proxyRetryBody{ReadCloser: req.Body}
+				req.Body = incomingBody
+			}
+			forwardedReplayableBodies := make(map[*proxyRetryBody]struct{})
 			for {
 				tgt, err := config.Balancer.Next(c)
 				if err != nil {
@@ -389,14 +353,44 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// This is needed for ProxyConfig.ModifyResponse and/or ProxyConfig.Transport to be able to process the Request
 				// that Balancer may have replaced with c.SetRequest.
 				req = c.Request()
-
-				// Proxy
-				switch {
-				case c.IsWebSocket():
-					proxyRaw(c, tgt, config).ServeHTTP(res, req)
-				default: // even SSE requests
-					proxyHTTP(c, tgt, config).ServeHTTP(res, req)
+				// Clones may retain a previously forwarded body. Only the incoming
+				// body and copies reopened through GetBody can be replayed this way.
+				// The selected request controls replay through its current GetBody.
+				body, _ := req.Body.(*proxyRetryBody)
+				_, sent := forwardedReplayableBodies[body]
+				replaying := sent && req.GetBody != nil && req.ContentLength != 0
+				if replaying {
+					body, bodyErr := req.GetBody()
+					if bodyErr != nil {
+						return config.ErrorHandler(c, bodyErr)
+					}
+					req.Body = body
 				}
+				var forwardedBody *proxyRetryBody
+				if config.RetryCount > 0 && req.Body != nil && req.Body != http.NoBody {
+					forwardedBody, _ = req.Body.(*proxyRetryBody)
+					if forwardedBody == nil {
+						forwardedBody = &proxyRetryBody{ReadCloser: req.Body}
+						req.Body = forwardedBody
+						if req.ContentLength == 0 {
+							// An omitted body can still be sent by a later selection.
+							defer forwardedBody.Close()
+						}
+					}
+					// ReverseProxy drops the body completely when ContentLength is zero.
+					if req.ContentLength != 0 && (forwardedBody == incomingBody || replaying) {
+						forwardedReplayableBodies[forwardedBody] = struct{}{}
+					}
+				}
+
+				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
+				func() {
+					// The server owns the incoming body; the proxy owns reconstructed and balancer-supplied bodies.
+					if forwardedBody != nil && forwardedBody != incomingBody && req.ContentLength != 0 {
+						defer forwardedBody.Close()
+					}
+					proxyHTTP(c, tgt, config, clientIP, scheme).ServeHTTP(res, req)
+				}()
 
 				err, hasError := c.Get("_error").(error)
 				if !hasError {
@@ -414,6 +408,19 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 	}, nil
 }
 
+type proxyRetryBody struct {
+	io.ReadCloser
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (b *proxyRetryBody) Close() error {
+	b.closeOnce.Do(func() {
+		b.closeErr = b.ReadCloser.Close()
+	})
+	return b.closeErr
+}
+
 // StatusCodeContextCanceled is a custom HTTP status code for situations
 // where a client unexpectedly closed the connection to the server.
 // As there is no standard error code for "client closed connection", but
@@ -421,8 +428,18 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 // 499 too instead of the more problematic 5xx, which does not allow to detect this situation
 const StatusCodeContextCanceled = 499
 
-func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig) http.Handler {
-	proxy := httputil.NewSingleHostReverseProxy(tgt.URL)
+func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig, clientIP, scheme string) http.Handler {
+	// The HTTP transport also handles WebSocket upgrades. Normalize WebSocket
+	// target schemes on a copy so shared balancer targets remain unchanged.
+	targetURL := *tgt.URL
+	switch targetURL.Scheme {
+	case "ws":
+		targetURL.Scheme = "http"
+	case "wss":
+		targetURL.Scheme = "https"
+	}
+	proxy := httputil.NewSingleHostReverseProxy(&targetURL)
+	isWebSocket := c.IsWebSocket()
 	proxy.ErrorHandler = func(resp http.ResponseWriter, req *http.Request, err error) {
 		desc := tgt.URL.String()
 		if tgt.Name != "" {
@@ -445,7 +462,66 @@ func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig) http.Handl
 			c.Set("_error", httpError)
 		}
 	}
-	proxy.Transport = config.Transport
-	proxy.ModifyResponse = config.ModifyResponse
-	return proxy
+	transport := config.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	// ReverseProxy removes headers named by Connection after its Director runs.
+	// Restore the derived identity and scheme at the transport boundary so a
+	// client cannot suppress them with Connection: X-Real-IP or
+	// Connection: X-Forwarded-Proto, including on WebSocket upgrades.
+	proxy.Transport = proxyClientIPTransport{transport: transport, clientIP: clientIP, scheme: scheme}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if config.ModifyResponse != nil {
+			if err := config.ModifyResponse(response); err != nil {
+				return err
+			}
+		}
+		if isWebSocket && response.StatusCode == http.StatusSwitchingProtocols {
+			if body, ok := response.Body.(io.ReadWriteCloser); ok {
+				// Hide backend CloseWrite after the user's hook, so a client EOF
+				// closes the tunnel even when the upstream ignores half-close.
+				response.Body = struct{ io.ReadWriteCloser }{body}
+			}
+		}
+		return nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocket {
+			w = proxyUpgradeResponseWriter{w}
+		}
+		proxy.ServeHTTP(w, r)
+	})
+}
+
+type proxyClientIPTransport struct {
+	transport http.RoundTripper
+	clientIP  string
+	scheme    string
+}
+
+func (t proxyClientIPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set(echo.HeaderXRealIP, t.clientIP)
+	req.Header.Set(echo.HeaderXForwardedProto, t.scheme)
+	return t.transport.RoundTrip(req)
+}
+
+type proxyUpgradeResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (w proxyUpgradeResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w proxyUpgradeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	// WebSocket does not support TCP half-close. Hide CloseWrite so ReverseProxy
+	// closes both connections when either direction reaches EOF, rather than
+	// waiting indefinitely for an idle peer to close its other half.
+	return struct{ net.Conn }{conn}, rw, nil
 }

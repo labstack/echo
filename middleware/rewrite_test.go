@@ -93,6 +93,39 @@ func TestRewriteAfterRouting(t *testing.T) {
 	}
 }
 
+func TestRewriteWithConfigKeepsSharedRegexRulesIsolated(t *testing.T) {
+	shared := map[*regexp.Regexp]string{
+		regexp.MustCompile("^/common$"): "/new",
+	}
+	e := echo.New()
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		Rules:      map[string]string{"/one": "/new"},
+		RegexRules: shared,
+	}))
+	e.GET("/new", func(c *echo.Context) error {
+		return c.NoContent(http.StatusOK)
+	})
+
+	_ = RewriteWithConfig(RewriteConfig{
+		Rules:      map[string]string{"/two": "/new"},
+		RegexRules: shared,
+	})
+
+	for _, test := range []struct {
+		path string
+		code int
+	}{
+		{"/common", http.StatusOK},
+		{"/one", http.StatusOK},
+		{"/two", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, test.path, nil))
+		assert.Equal(t, test.code, rec.Code, test.path)
+	}
+	assert.Len(t, shared, 1)
+}
+
 func TestMustRewriteWithConfig_emptyRulesPanics(t *testing.T) {
 	assert.Panics(t, func() {
 		RewriteWithConfig(RewriteConfig{})
@@ -243,6 +276,8 @@ func TestEchoRewriteWithRegexRules(t *testing.T) {
 		RegexRules: map[*regexp.Regexp]string{
 			regexp.MustCompile("^/x/.+?/(.*)"):   "/v4/$1",
 			regexp.MustCompile("^/y/(.+?)/(.*)"): "/v5/$2/$1",
+			regexp.MustCompile("^/api/users$"):   "/exact-regex",
+			regexp.MustCompile("^/api/users.*$"): "/longer-regex",
 		},
 	}))
 
@@ -260,6 +295,8 @@ func TestEchoRewriteWithRegexRules(t *testing.T) {
 		{"/c/ignore1/test/this", "/v3/test/this"},
 		{"/x/ignore/test", "/v4/test"},
 		{"/y/foo/bar", "/v5/bar/foo"},
+		// every regex rule counts as a wildcard rule, so the longer source wins
+		{"/api/users", "/longer-regex"},
 	}
 
 	for _, tc := range testCases {
@@ -313,5 +350,136 @@ func TestEchoRewriteReplacementEscaping(t *testing.T) {
 			e.ServeHTTP(rec, req)
 			assert.Equal(t, tc.expect, req.URL.String())
 		})
+	}
+}
+
+// TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
+// request, the most specific rule always wins, on every request. Before the rules were evaluated
+// in a fixed order, ranging over the rules map made identical requests rewrite to different paths
+// at random (see #3267). The /api/users case is the regression case for ordering by the compiled
+// pattern: "/api/*" and "/api/users" compile to patterns of equal length, so the configured
+// pattern has to decide, and the exact rule must win over the wildcard. The /api/users/a/b case
+// pins the longest-literal rule: "/api/users/*/*" must beat "/api/*" even though it has more
+// wildcards, because its literal part is longer.
+func TestRewriteOverlappingRulesDeterministicOrder(t *testing.T) {
+	e := echo.New()
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		Rules: map[string]string{
+			"/api/*":         "/wild/$1",
+			"/api/users":     "/exact-users",
+			"/api/v1/*":      "/v2/$1",
+			"/api/users/*/*": "/users/$1/$2",
+		},
+	}))
+	e.GET("/*", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "ok")
+	})
+
+	for i := 0; i < 200; i++ {
+		for path, expected := range map[string]string{
+			"/api/users":     "/exact-users",
+			"/api/v1/users":  "/v2/users",
+			"/api/other":     "/wild/other",
+			"/api/users/a/b": "/users/a/b",
+		} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			assert.Equal(t, expected, req.URL.Path)
+		}
+	}
+}
+
+// TestRewriteIdenticalRegexPatternsDeterministicOrder asserts that two distinct RegexRules
+// entries with identical patterns but different targets still resolve deterministically: the
+// lexicographically smaller target wins on every request. The middleware is built fresh for
+// every trial, so the test exercises the ordering across map traversals instead of reusing one
+// prebuilt rule slice, which would pass about half the time with the tie-break removed.
+func TestRewriteIdenticalRegexPatternsDeterministicOrder(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		e := echo.New()
+		e.Pre(RewriteWithConfig(RewriteConfig{
+			RegexRules: map[*regexp.Regexp]string{
+				regexp.MustCompile("^/api/users$"): "/z-target",
+				regexp.MustCompile("^/api/users$"): "/a-target",
+			},
+		}))
+		e.GET("/*", func(c *echo.Context) error {
+			return c.String(http.StatusOK, "ok")
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		assert.Equal(t, "/a-target", req.URL.Path)
+	}
+}
+
+// TestRewriteMixedPlainAndRegexRulesDeterministicOrder pins the rule ordering to one total
+// order across plain and regex rules. The plain exact rule "/abc", the plain wildcard rule
+// "/xxxxxxx*" and the regex "^/abc$" form a cycle under a per-kind comparison (exact <
+// wildcard by wildcard count, wildcard < regex by length, regex < exact by length), so with
+// more than 12 rules the winner for "/abc" used to change from one middleware construction to
+// the next. Thirteen rules in total, a fresh middleware per trial, and the same rules through
+// Proxy must all resolve "/abc" to the exact rule every time.
+func TestRewriteMixedPlainAndRegexRulesDeterministicOrder(t *testing.T) {
+	plainRules := map[string]string{
+		"/abc":      "/exact-abc",
+		"/xxxxxxx*": "/wild-x",
+		"/u0":       "/u0-target",
+		"/u1":       "/u1-target",
+		"/u2":       "/u2-target",
+		"/u3":       "/u3-target",
+		"/u4":       "/u4-target",
+		"/u5":       "/u5-target",
+		"/u6":       "/u6-target",
+		"/u7":       "/u7-target",
+		"/u8":       "/u8-target",
+		"/u9":       "/u9-target",
+	}
+	regexRules := map[*regexp.Regexp]string{
+		regexp.MustCompile("^/abc$"): "/regex-abc",
+	}
+
+	receivedRequestURI := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedRequestURI <- r.RequestURI
+	}))
+	defer upstream.Close()
+	serverURL, _ := url.Parse(upstream.URL)
+	rrb := NewRoundRobinBalancer([]*ProxyTarget{{Name: "upstream", URL: serverURL}})
+
+	for i := 0; i < 200; i++ {
+		e := echo.New()
+		e.Pre(RewriteWithConfig(RewriteConfig{
+			Rules:      plainRules,
+			RegexRules: regexRules,
+		}))
+		e.GET("/*", func(c *echo.Context) error {
+			return c.String(http.StatusOK, "ok")
+		})
+
+		for path, expected := range map[string]string{
+			"/abc":        "/exact-abc",
+			"/xxxxxxxZZZ": "/wild-x",
+		} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			assert.Equal(t, expected, req.URL.Path)
+		}
+
+		p := echo.New()
+		p.Use(ProxyWithConfig(ProxyConfig{
+			Balancer:     rrb,
+			Rewrite:      plainRules,
+			RegexRewrite: regexRules,
+		}))
+		targetURL, _ := serverURL.Parse("/abc")
+		req := httptest.NewRequest(http.MethodGet, targetURL.String(), nil)
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "/exact-abc", <-receivedRequestURI)
 	}
 }

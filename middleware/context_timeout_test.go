@@ -227,3 +227,8 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
+
+func TestContextTimeoutWithNegativeTimeout(t *testing.T) {
+	_, err := ContextTimeoutConfig{Timeout: -time.Second}.ToMiddleware()
+	assert.EqualError(t, err, "timeout must be positive")
+}

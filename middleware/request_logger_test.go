@@ -466,6 +466,35 @@ func TestRequestLogger_allFields(t *testing.T) {
 	assert.Equal(t, []string{"1", "2"}, expect.FormValues["multiple"])
 }
 
+func TestRequestLogger_formValuesFromReplacedRequest(t *testing.T) {
+	e := echo.New()
+
+	var expect RequestLoggerValues
+	mw := RequestLoggerWithConfig(RequestLoggerConfig{
+		LogValuesFunc: func(c *echo.Context, values RequestLoggerValues) error {
+			expect = values
+			return nil
+		},
+		LogFormValues: []string{"csrf"},
+	})
+	// ContextTimeout replaces the request with a copy that carries the timeout context.
+	h := mw(ContextTimeout(time.Second)(func(c *echo.Context) error {
+		c.FormValue("to force parse form")
+		return c.String(http.StatusOK, "OK")
+	}))
+
+	f := make(url.Values)
+	f.Set("csrf", "token")
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(f.Encode()))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	err := h(c)
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string][]string{"csrf": {"token"}}, expect.FormValues)
+}
+
 func TestTestRequestLogger(t *testing.T) {
 	var testCases = []struct {
 		name         string

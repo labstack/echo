@@ -94,7 +94,11 @@ type CSRFConfig struct {
 	// Optional. Default value SameSiteDefaultMode.
 	CookieSameSite http.SameSite
 
-	// ErrorHandler defines a function which is executed for returning custom errors.
+	// ErrorHandler defines a function which is executed for returning custom errors
+	// when a CSRF check (Sec-Fetch-Site or token validation) fails.
+	// It is expected to return an error (or write a response directly). Returning nil
+	// without writing a response stops the request without invoking the next handler,
+	// resulting in an empty 200 response.
 	ErrorHandler func(c *echo.Context, err error) error
 }
 
@@ -174,6 +178,9 @@ func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			// use the `Sec-Fetch-Site` header as part of a modern approach to CSRF protection
 			allow, err := config.checkSecFetchSiteRequest(c)
 			if err != nil {
+				if config.ErrorHandler != nil {
+					return config.ErrorHandler(c, err)
+				}
 				return err
 			}
 			if allow {
@@ -183,7 +190,9 @@ func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			// Fallback to legacy token based CSRF protection
 
 			token := ""
-			if k, err := c.Cookie(config.CookieName); err != nil {
+			if k, err := c.Cookie(config.CookieName); err != nil || k.Value == "" {
+				// An empty cookie value can never validate, so treat it like a
+				// missing cookie instead of reissuing the empty token forever.
 				token = config.Generator() // Generate token
 			} else {
 				token = k.Value // Reuse token
@@ -256,6 +265,9 @@ func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 }
 
 func validateCSRFToken(token, clientToken string) bool {
+	if token == "" || clientToken == "" {
+		return false
+	}
 	return subtle.ConstantTimeCompare([]byte(token), []byte(clientToken)) == 1
 }
 

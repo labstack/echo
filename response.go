@@ -23,9 +23,13 @@ type Response struct {
 	beforeFuncs []func()
 	// afterFuncs are functions that are called just after the response is written. During every `Write` method call.
 	afterFuncs []func()
-	Status     int
-	Size       int64
-	Committed  bool
+	// writingHeader is true while WriteHeader runs the Before callbacks.
+	writingHeader bool
+	// flushPending records a Flush requested while the header was being written.
+	flushPending bool
+	Status       int
+	Size         int64
+	Committed    bool
 }
 
 // NewResponse creates a new instance of Response.
@@ -52,12 +56,30 @@ func (r *Response) WriteHeader(code int) {
 		r.logger.Error("echo: response already written to client")
 		return
 	}
+	if isInformationalStatus(code) {
+		// Informational responses precede the final status and do not commit the response.
+		r.ResponseWriter.WriteHeader(code)
+		return
+	}
 	r.Status = code
+	r.writingHeader = true
+	defer func() {
+		r.writingHeader = false
+		if !r.Committed {
+			// A failed Before callback or header write must not leave a deferred flush.
+			r.flushPending = false
+		}
+	}()
 	for _, fn := range r.beforeFuncs {
 		fn()
 	}
 	r.ResponseWriter.WriteHeader(r.Status)
 	r.Committed = true
+	r.writingHeader = false
+	if r.flushPending {
+		r.flushPending = false
+		r.Flush()
+	}
 }
 
 // Write writes the data to the connection as part of an HTTP reply.
@@ -78,8 +100,33 @@ func (r *Response) Write(b []byte) (n int, err error) {
 
 // Flush implements the http.Flusher interface to allow an HTTP handler to flush
 // buffered data to the client.
+// A Flush called from a Before callback is deferred until all callbacks have
+// run and the final response header has been written.
 // See [http.Flusher](https://golang.org/pkg/net/http/#Flusher)
 func (r *Response) Flush() {
+	if !r.Committed && !supportsFlush(r.ResponseWriter) {
+		panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
+	}
+	if r.writingHeader {
+		// Calling WriteHeader again here would re-enter the Before callbacks.
+		r.flushPending = true
+		return
+	}
+	if !r.Committed {
+		// Flushing sends the headers, so commit them the same way Write does.
+		if r.Status == 0 {
+			r.Status = http.StatusOK
+		}
+		// WriteHeader flushes once the header is written, which also covers
+		// any Flush requested by a Before callback.
+		r.flushPending = true
+		r.WriteHeader(r.Status)
+		if !r.flushPending {
+			return
+		}
+		// The header was not committed (informational status), so flush here.
+		r.flushPending = false
+	}
 	err := http.NewResponseController(r.ResponseWriter).Flush()
 	if err != nil && errors.Is(err, http.ErrNotSupported) {
 		panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
@@ -114,6 +161,8 @@ func (r *Response) reset(w http.ResponseWriter) {
 	r.Size = 0
 	r.Status = http.StatusOK
 	r.Committed = false
+	r.writingHeader = false
+	r.flushPending = false
 }
 
 // UnwrapResponse unwraps given ResponseWriter to return contexts original Echo Response. rw has to implement
@@ -132,22 +181,66 @@ func UnwrapResponse(rw http.ResponseWriter) (*Response, error) {
 	}
 }
 
+// isInformationalStatus reports whether code is a 1xx status that precedes the final one.
+// 101 Switching Protocols is final.
+func isInformationalStatus(code int) bool {
+	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
+}
+
+// supportsFlush reports whether http.ResponseController can flush rw. It uses
+// the same lookup, except that *Response is skipped because its Flush only
+// delegates to the writer it wraps.
+func supportsFlush(rw http.ResponseWriter) bool {
+	for {
+		if r, ok := rw.(*Response); ok {
+			rw = r.ResponseWriter
+			continue
+		}
+		switch t := rw.(type) {
+		case interface{ FlushError() error }, http.Flusher:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			rw = t.Unwrap()
+		default:
+			return false
+		}
+	}
+}
+
 // delayedStatusWriter is a wrapper around http.ResponseWriter that delays writing the status code until first Write is called.
 // This allows (global) error handler to decide correct status code to be sent to the client.
+// contentType, when set, is applied at that same commit, including an explicit Flush before any Write.
+// Leave it empty when the caller already set the header, as JSON does.
 type delayedStatusWriter struct {
 	http.ResponseWriter
-	committed bool
-	status    int
+	committed   bool
+	status      int
+	contentType string
+}
+
+func (w *delayedStatusWriter) ensureContentType() {
+	if w.contentType == "" || w.Header().Get(HeaderContentType) != "" {
+		return
+	}
+	w.Header().Set(HeaderContentType, w.contentType)
 }
 
 func (w *delayedStatusWriter) WriteHeader(statusCode int) {
+	if isInformationalStatus(statusCode) {
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
 	// in case something else writes status code explicitly before us we need mark response committed
+	if !w.committed {
+		w.ensureContentType()
+	}
 	w.committed = true
 	w.ResponseWriter.WriteHeader(statusCode)
 }
 
 func (w *delayedStatusWriter) Write(data []byte) (int, error) {
 	if !w.committed {
+		w.ensureContentType()
 		w.committed = true
 		if w.status == 0 {
 			w.status = http.StatusOK
@@ -158,6 +251,15 @@ func (w *delayedStatusWriter) Write(data []byte) (int, error) {
 }
 
 func (w *delayedStatusWriter) Flush() {
+	if !w.committed && supportsFlush(w.ResponseWriter) {
+		// Flushing sends the headers, so send the delayed status and content type first.
+		w.ensureContentType()
+		w.committed = true
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		w.ResponseWriter.WriteHeader(w.status)
+	}
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if err != nil && errors.Is(err, http.ErrNotSupported) {
 		panic(errors.New("response writer flushing is not supported"))
@@ -187,6 +289,7 @@ type headResponseWriter struct {
 	status      int
 	wroteStatus bool
 	bodyBytes   int64
+	sniffBuf    []byte
 }
 
 func (w *headResponseWriter) Header() http.Header {
@@ -195,6 +298,10 @@ func (w *headResponseWriter) Header() http.Header {
 
 func (w *headResponseWriter) WriteHeader(code int) {
 	if w.wroteStatus {
+		return
+	}
+	if isInformationalStatus(code) {
+		w.rw.WriteHeader(code)
 		return
 	}
 	w.wroteStatus = true
@@ -209,6 +316,12 @@ func (w *headResponseWriter) Write(b []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	w.bodyBytes += int64(len(b))
+	// net/http normally infers the type from the first 512 body bytes.
+	// Retain only that prefix because HEAD discards writes before they
+	// reach the transport.
+	if remaining := 512 - len(w.sniffBuf); remaining > 0 {
+		w.sniffBuf = append(w.sniffBuf, b[:min(len(b), remaining)]...)
+	}
 	return len(b), nil
 }
 
@@ -223,6 +336,16 @@ func (w *headResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *headResponseWriter) Unwrap() http.ResponseWriter {
 	return w.rw
+}
+
+func (w *headResponseWriter) sniffContentType(status int) {
+	dst := w.rw.Header()
+	_, hasContentType := dst[HeaderContentType]
+	if !hasContentType && len(w.sniffBuf) > 0 &&
+		dst.Get(HeaderContentEncoding) == "" && dst.Get("Transfer-Encoding") == "" &&
+		!statusMustNotHaveBody(status) {
+		dst.Set(HeaderContentType, http.DetectContentType(w.sniffBuf))
+	}
 }
 
 func (w *headResponseWriter) commit() {
@@ -240,6 +363,11 @@ func (w *headResponseWriter) commit() {
 		// Reset it here so *Response.WriteHeader can fire beforeFuncs and reach the transport.
 		if r, err := UnwrapResponse(w.rw); err == nil {
 			r.Committed = false
+			// Sniff after application Before hooks, just as net/http does for GET.
+			// The hook also observes any final status chosen by those callbacks.
+			r.Before(func() { w.sniffContentType(r.Status) })
+		} else {
+			w.sniffContentType(w.status)
 		}
 		w.rw.WriteHeader(w.status)
 		// Fire After hooks on the underlying *Response so that middleware such as

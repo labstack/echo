@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"text/template"
 	"time"
 
@@ -191,6 +192,53 @@ func TestContextStream(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "text/event-stream", rec.Header().Get(HeaderContentType))
 		assert.Equal(t, "data: index 0\n\ndata: index 1\n\ndata: index 2\n\n", rec.Body.String())
+	}
+}
+
+func TestContextStreamSourceError(t *testing.T) {
+	streamErr := NewHTTPError(http.StatusServiceUnavailable, "stream unavailable")
+	tests := []struct {
+		name        string
+		reader      io.Reader
+		status      int
+		contentType string
+		body        string
+	}{
+		{
+			name:        "before any bytes",
+			reader:      iotest.ErrReader(streamErr),
+			status:      http.StatusServiceUnavailable,
+			contentType: MIMEApplicationJSON,
+			body:        "{\"message\":\"stream unavailable\"}\n",
+		},
+		{
+			name:        "after the first chunk",
+			reader:      io.MultiReader(strings.NewReader("chunk"), iotest.ErrReader(streamErr)),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+			body:        "chunk",
+		},
+		{
+			name:        "empty stream",
+			reader:      strings.NewReader(""),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New()
+			e.GET("/", func(c *Context) error {
+				return c.Stream(http.StatusCreated, MIMEOctetStream, tt.reader)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+			assert.Equal(t, tt.status, rec.Code)
+			assert.Equal(t, tt.contentType, rec.Result().Header.Get(HeaderContentType))
+			assert.Equal(t, tt.body, rec.Body.String())
+		})
 	}
 }
 
@@ -445,6 +493,198 @@ func TestContextXMLBlob(t *testing.T) {
 		assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
 		assert.Equal(t, xml.Header+userXML, rec.Body.String())
 	}
+}
+
+func TestContextXMLErrorsOut(t *testing.T) {
+	e := New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, rec)
+
+	err := c.XML(http.StatusAccepted, map[string]string{"title": "example"})
+	assert.Error(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code) // status code must not be sent to the client
+	assert.Empty(t, rec.Body.String())
+	assert.Empty(t, rec.Header().Get(HeaderContentType))
+}
+
+type xmlDirectWrite struct {
+	c *Context
+}
+
+func (x xmlDirectWrite) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	if _, err := x.c.Response().Write([]byte("<!--before-->")); err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLDeclarationBeforeDirectWrite(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c := New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+	err := c.XML(http.StatusAccepted, xmlDirectWrite{c: c})
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, xml.Header+"<!--before--><xmlDirectWrite>ok</xmlDirectWrite>", rec.Body.String())
+}
+
+func TestContextXMLNilWritesDeclaration(t *testing.T) {
+	e := New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, rec)
+
+	err := c.XML(http.StatusAccepted, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Equal(t, xml.Header, rec.Body.String())
+}
+
+func TestContextXMLEncodeErrorReachesErrorHandler(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, map[string]string{"title": "example"})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	assert.JSONEq(t, `{"message":"Internal Server Error"}`, rec.Body.String())
+}
+
+func TestContextXMLPrettyEncodeErrorReachesErrorHandler(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XMLPretty(http.StatusAccepted, map[string]string{"title": "example"}, "  ")
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	assert.JSONEq(t, `{"message":"Internal Server Error"}`, rec.Body.String())
+}
+
+type xmlFlushThenFail struct{}
+
+func (xmlFlushThenFail) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	if err := enc.EncodeToken(start); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.CharData("partial")); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.EndElement{Name: start.Name}); err != nil {
+		return err
+	}
+	if err := enc.Flush(); err != nil {
+		return err
+	}
+	return errors.New("after flush")
+}
+
+func TestContextXMLErrorAfterFlushKeepsWrittenResponse(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, xmlFlushThenFail{})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Contains(t, rec.Body.String(), xml.Header)
+	assert.Contains(t, rec.Body.String(), "<xmlFlushThenFail>partial</xmlFlushThenFail>")
+	assert.NotContains(t, rec.Body.String(), "Internal Server Error")
+}
+
+// xmlHTTPFlushThenElement flushes the HTTP response before the encoder writes an element.
+// That is a different boundary from enc.Flush, which already wrote the declaration.
+type xmlHTTPFlushThenElement struct {
+	c *Context
+}
+
+func (x xmlHTTPFlushThenElement) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	http.NewResponseController(x.c.Response()).Flush()
+	if err := enc.EncodeToken(start); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.CharData("ok")); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.EndElement{Name: start.Name}); err != nil {
+		return err
+	}
+	return enc.Flush()
+}
+
+func TestContextXMLHTTPFlushPinsContentType(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, xmlHTTPFlushThenElement{c: c})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	res := rec.Result()
+	defer res.Body.Close()
+	assert.Equal(t, http.StatusAccepted, res.StatusCode)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, res.Header.Get(HeaderContentType))
+	body, err := io.ReadAll(res.Body)
+	assert.NoError(t, err)
+	assert.Contains(t, string(body), xml.Header)
+	assert.Contains(t, string(body), "<xmlHTTPFlushThenElement>ok</xmlHTTPFlushThenElement>")
+	assert.NotContains(t, string(body), "Internal Server Error")
+}
+
+type xmlWrappedResponse struct {
+	http.ResponseWriter
+}
+
+// xmlNestedThroughWrapper replaces the active response with a wrapper and then
+// calls c.XML again, the way a marshaler that decorates the response would.
+type xmlNestedThroughWrapper struct {
+	c *Context
+}
+
+func (x xmlNestedThroughWrapper) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	orig := x.c.Response()
+	x.c.SetResponse(xmlWrappedResponse{orig})
+	err := x.c.XML(http.StatusOK, user{ID: 1, Name: "Jon Snow"})
+	x.c.SetResponse(orig)
+	if err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLNestedThroughReplacedResponse(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusOK, xmlNestedThroughWrapper{c: c})
+	})
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("nested XML call through a replaced response writer did not return")
+	}
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Contains(t, rec.Body.String(), userXML)
+	assert.Contains(t, rec.Body.String(), "<xmlNestedThroughWrapper>ok</xmlNestedThroughWrapper>")
+	assert.NotContains(t, rec.Body.String(), "Internal Server Error")
 }
 
 func TestContextXMLWithEmptyIntent(t *testing.T) {
@@ -874,6 +1114,44 @@ func TestContextFormValue(t *testing.T) {
 	values, err = c.FormValues()
 	assert.Nil(t, values)
 	assert.Error(t, err)
+}
+
+func TestContext_SetRequestQueryParams(t *testing.T) {
+	for _, replaceRequest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaceRequest=%v", replaceRequest), func(t *testing.T) {
+			e := New()
+			e.Use(func(next HandlerFunc) HandlerFunc {
+				return func(c *Context) error {
+					assert.Equal(t, "1", c.QueryParams().Get("page"))
+					req := c.Request()
+					if replaceRequest {
+						req = req.Clone(req.Context())
+					}
+					req.URL.RawQuery = "page=2&tag=new&tag=updated"
+					c.SetRequest(req)
+					return next(c)
+				}
+			})
+			e.GET("/", func(c *Context) error {
+				assert.Equal(t, "page=2&tag=new&tag=updated", c.QueryString())
+				assert.Equal(t, "2", c.QueryParam("page"))
+				assert.Equal(t, "missing", c.QueryParamOr("old", "missing"))
+				assert.Equal(t, url.Values{"page": {"2"}, "tag": {"new", "updated"}}, c.QueryParams())
+				var query struct {
+					Page int      `query:"page" json:"page"`
+					Tags []string `query:"tag" json:"tags"`
+				}
+				if err := BindQueryParams(c, &query); err != nil {
+					return err
+				}
+				return c.JSON(http.StatusOK, query)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?page=1&old=value", nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, `{"page":2,"tags":["new","updated"]}`, rec.Body.String())
+		})
+	}
 }
 
 func TestContext_QueryParams(t *testing.T) {
@@ -1643,6 +1921,28 @@ func TestContext_RealIP(t *testing.T) {
 			},
 			expect: "2001:db8::113:199",
 		},
+		{
+			name:            "ip from X-Real-IP header over unix socket",
+			givenIPExtrator: ExtractIPFromRealIPHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.199"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
+		},
+		{
+			name:            "ip from X-Forwarded-For header over unix socket",
+			givenIPExtrator: ExtractIPFromXFFHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.199, 10.0.0.1"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1821,4 +2121,26 @@ func TestRouteInfo(t *testing.T) {
 	expect = c.RouteInfo()
 	orgRI.Name = "changed"
 	assert.NotEqual(t, expect, c.RouteInfo())
+}
+
+func TestContextResetClearsPathValuesBackingArray(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "12345"},
+		{Name: "token", Value: "secret-value"},
+	})
+	// Shortening the slice leaves the previous second element in spare capacity.
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "67890"},
+	})
+
+	origCap := cap(*c.pathValues)
+	c.Reset(nil, nil)
+
+	assert.Empty(t, *c.pathValues)
+	assert.Equal(t, origCap, cap(*c.pathValues))
+	for i, pv := range (*c.pathValues)[:cap(*c.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
 }

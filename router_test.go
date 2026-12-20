@@ -3221,6 +3221,40 @@ func TestDefaultRouter_RemoveCustomMethod(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+func TestDefaultRouter_RemoveRouteNotFound(t *testing.T) {
+	notFound := func(c *Context) error { return c.String(http.StatusTeapot, "custom 404") }
+	serve := func(e *Echo, path string) int {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+
+	e := New()
+	e.GET("/other", handlerFunc)
+	e.GET("/api/*", handlerFunc)
+	e.RouteNotFound("/api/*", notFound)
+	e.RouteNotFound("/docs", notFound)
+	e.GET("/docs/intro", handlerFunc)
+
+	// removing a route must keep the RouteNotFound route on the same node and on a parent node
+	assert.NoError(t, e.Router().Remove(http.MethodGet, "/api/*"))
+	assert.Equal(t, http.StatusTeapot, serve(e, "/api/users"))
+	assert.NoError(t, e.Router().Remove(http.MethodGet, "/docs/intro"))
+	assert.Equal(t, http.StatusTeapot, serve(e, "/docs"))
+
+	// a RouteNotFound route can be removed itself
+	assert.NoError(t, e.Router().Remove(RouteNotFound, "/api/*"))
+	assert.Equal(t, http.StatusNotFound, serve(e, "/api/users"))
+	_, err := e.Router().Routes().FindByMethodPath(RouteNotFound, "/api/*")
+	assert.Error(t, err)
+
+	// also when it is the only route in the router
+	e = New()
+	e.RouteNotFound("/", notFound)
+	assert.NoError(t, e.Router().Remove(RouteNotFound, "/"))
+	assert.Equal(t, http.StatusNotFound, serve(e, "/"))
+}
+
 func TestDefaultRouter_AddWithoutHandler(t *testing.T) {
 	router := NewRouter(RouterConfig{})
 

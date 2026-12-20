@@ -320,6 +320,52 @@ func TestDecompress_AtExactLimit(t *testing.T) {
 	assert.Equal(t, exactBody, rec.Body.String())
 }
 
+func TestDecompress_ReadAfterExactLimit(t *testing.T) {
+	e := echo.New()
+	body := strings.Repeat("B", 1024)
+	gz, err := gzipString(body)
+	assert.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(gz))
+	req.Header.Set(echo.HeaderContentEncoding, GZIPEncoding)
+	c := e.NewContext(req, httptest.NewRecorder())
+	h := DecompressWithConfig(DecompressConfig{MaxDecompressedSize: 1024})
+
+	err = h(func(c *echo.Context) error {
+		buf := make([]byte, 1024)
+		n, readErr := io.ReadFull(c.Request().Body, buf)
+		assert.NoError(t, readErr)
+		assert.Equal(t, body, string(buf[:n]))
+		n, readErr = c.Request().Body.Read(nil)
+		assert.Zero(t, n)
+		assert.NoError(t, readErr)
+		n, readErr = c.Request().Body.Read(buf)
+		assert.Zero(t, n)
+		assert.ErrorIs(t, readErr, io.EOF)
+		return nil
+	})(c)
+	assert.NoError(t, err)
+}
+
+func TestLimitedGzipReader_ExceededLimitStaysExceeded(t *testing.T) {
+	gz, err := gzipString("AB")
+	assert.NoError(t, err)
+	reader, err := gzip.NewReader(bytes.NewReader(gz))
+	assert.NoError(t, err)
+	defer reader.Close()
+	r := &limitedGzipReader{Reader: reader, remaining: 1, limit: 1}
+	buf := make([]byte, 1)
+	n, err := io.ReadFull(r, buf)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "A", string(buf))
+
+	for i := 0; i < 2; i++ {
+		n, err = r.Read(buf)
+		assert.Zero(t, n)
+		assert.ErrorIs(t, err, echo.ErrStatusRequestEntityTooLarge)
+	}
+}
+
 func TestDecompress_ZipBomb(t *testing.T) {
 	e := echo.New()
 	// Create highly compressed data that expands to 2MB
@@ -531,4 +577,63 @@ func TestDecompressContentEncodingCaseInsensitive(t *testing.T) {
 			assert.Equal(t, body, rec.Body.String())
 		})
 	}
+}
+
+func TestDecompressContentEncodingXGzip(t *testing.T) {
+	e := echo.New()
+	body := `{"name":"echo"}`
+	gz, err := gzipString(body)
+	assert.NoError(t, err)
+
+	// RFC 9110 §8.4.1.3: x-gzip is equivalent to gzip. The Gzip response
+	// middleware already treats it as gzip (#3239); Decompress must do
+	// the same for request bodies, or the handler reads raw gzip bytes.
+	for _, encoding := range []string{"x-gzip", "X-GZIP"} {
+		t.Run(encoding, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(gz))
+			req.Header.Set(echo.HeaderContentEncoding, encoding)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+
+			h := Decompress()(func(c *echo.Context) error {
+				b, err := io.ReadAll(c.Request().Body)
+				if err != nil {
+					return err
+				}
+				return c.String(http.StatusOK, string(b))
+			})
+			assert.NoError(t, h(c))
+			assert.Equal(t, body, rec.Body.String())
+		})
+	}
+}
+
+func TestIsGzipContentEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		encoding string
+		want     bool
+	}{
+		{"gzip", true},
+		{"GZIP", true},
+		{"Gzip", true},
+		{"x-gzip", true},
+		{"X-GZIP", true},
+		{"X-Gzip", true},
+		{"", false},
+		{"deflate", false},
+		{"br", false},
+		{"identity", false},
+		{"xgzip", false},
+		{"gzip, br", false},
+		{"gzip ", false},
+	} {
+		t.Run(tc.encoding, func(t *testing.T) {
+			assert.Equal(t, tc.want, isGzipContentEncoding(tc.encoding))
+		})
+	}
+}
+
+func TestDecompressWithConfig_RejectsInvalidNegativeLimit(t *testing.T) {
+	_, err := DecompressConfig{MaxDecompressedSize: -2}.ToMiddleware()
+	assert.EqualError(t, err, "max decompressed size must be non-negative or -1 to disable limits")
 }

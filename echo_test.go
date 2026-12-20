@@ -202,6 +202,14 @@ func TestEcho_StaticFS(t *testing.T) {
 			expectBodyStartsWith: "",
 		},
 		{
+			name:                 "Non-root prefix does not serve sibling path",
+			givenPrefix:          "/static",
+			givenFs:              os.DirFS("_fixture"),
+			whenURL:              "/staticimages/walle.png",
+			expectStatus:         http.StatusNotFound,
+			expectBodyStartsWith: "{\"message\":\"Not Found\"}\n",
+		},
+		{
 			name:                 "Prefixed directory 404 (request URL without slash)",
 			givenPrefix:          "/folder/", // trailing slash will intentionally not match "/folder"
 			givenFs:              os.DirFS("_fixture"),
@@ -313,13 +321,22 @@ func TestEcho_StaticFS(t *testing.T) {
 			expectBodyStartsWith: "{\"message\":\"Not Found\"}\n",
 		},
 		{
-			name:                                 "possible open redirect vulnerability when not unescaping path variables in static handler",
+			name:                                 "reject an encoded filename alias whose decoded path has empty and dot segments",
 			givenPrefix:                          "/",
 			givenFs:                              dotsInFilenameFS,
 			givenEnablePathUnescapingStaticFiles: false,
 			whenURL:                              "/%2f..",
-			expectStatus:                         http.StatusOK,
+			expectStatus:                         http.StatusNotFound,
 			expectHeaderLocation:                 "",
+			expectBodyStartsWith:                 "{\"message\":\"Not Found\"}\n",
+		},
+		{
+			name:                                 "serve a percent-containing filename when the percent sign is correctly escaped",
+			givenPrefix:                          "/",
+			givenFs:                              dotsInFilenameFS,
+			givenEnablePathUnescapingStaticFiles: false,
+			whenURL:                              "/%252f..",
+			expectStatus:                         http.StatusOK,
 			expectBodyStartsWith:                 "This filename is escaped to `/..` in URL.Path",
 		},
 	}
@@ -587,8 +604,8 @@ func TestEchoStaticRedirectIndex(t *testing.T) {
 	// HandlerFunc
 	ri := e.Static("/static", "_fixture")
 	assert.Equal(t, http.MethodGet, ri.Method)
-	assert.Equal(t, "/static*", ri.Path)
-	assert.Equal(t, "GET:/static*", ri.Name)
+	assert.Equal(t, "/static/*", ri.Path)
+	assert.Equal(t, "GET:/static/*", ri.Name)
 	assert.Equal(t, []string{"*"}, ri.Parameters)
 
 	ctx, cancel := stdContext.WithTimeout(stdContext.Background(), 200*time.Millisecond)
@@ -1262,6 +1279,23 @@ func TestEchoContext(t *testing.T) {
 	e.ReleaseContext(c)
 }
 
+func TestEchoServeHTTPClearsPathValuesBeforePooling(t *testing.T) {
+	e := New()
+	var pooled *Context
+	e.GET("/a/:id/:token", func(c *Context) error {
+		pooled = c
+		return c.NoContent(http.StatusOK)
+	})
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a/1/secret", nil))
+
+	// pooled now sits in the pool; it must not keep the request's path values alive.
+	assert.Empty(t, *pooled.pathValues)
+	for i, pv := range (*pooled.pathValues)[:cap(*pooled.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
+}
+
 func TestPreMiddlewares(t *testing.T) {
 	e := New()
 	assert.Equal(t, 0, len(e.PreMiddlewares()))
@@ -1443,6 +1477,64 @@ func TestDefaultHTTPErrorHandler(t *testing.T) {
 	}
 }
 
+func TestHTTPErrorHandlers_ClearRepresentationHeaders(t *testing.T) {
+	handlers := map[string]struct {
+		handler     HTTPErrorHandler
+		contentType string
+	}{
+		"default":         {DefaultHTTPErrorHandler(false), MIMEApplicationJSON},
+		"problem details": {ProblemDetailsHTTPErrorHandler(false), MIMEApplicationProblemJSON},
+	}
+	for name, tt := range handlers {
+		t.Run(name, func(t *testing.T) {
+			e := New()
+			e.HTTPErrorHandler = tt.handler
+			e.GET("/", func(c *Context) error {
+				h := c.Response().Header()
+				h.Set(HeaderContentEncoding, "br")
+				h.Set(HeaderContentLength, "5000")
+				h.Set(HeaderContentDisposition, `attachment; filename="report.csv"`)
+				h.Set("ETag", `"v1"`)
+				return ErrNotFound
+			})
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusNotFound, rec.Code)
+			for _, name := range []string{HeaderContentEncoding, HeaderContentLength, HeaderContentDisposition} {
+				assert.Empty(t, rec.Header().Get(name), name)
+			}
+			assert.Equal(t, tt.contentType, rec.Header().Get(HeaderContentType))
+			assert.Equal(t, `"v1"`, rec.Header().Get("ETag"))
+		})
+	}
+}
+
+type encodingResponseWriter struct {
+	http.ResponseWriter
+}
+
+func (w *encodingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func TestDefaultHTTPErrorHandler_ClearsEncodingOfWrappedResponse(t *testing.T) {
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetResponse(&encodingResponseWriter{ResponseWriter: c.Response()})
+	c.Response().Header().Set(HeaderContentEncoding, "gzip")
+	c.Response().Header().Set(HeaderContentLength, "5000")
+
+	DefaultHTTPErrorHandler(false)(c, ErrNotFound)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Empty(t, rec.Header().Get(HeaderContentEncoding))
+	assert.Empty(t, rec.Header().Get(HeaderContentLength))
+}
+
 func TestDefaultHTTPErrorHandler_CommitedResponse(t *testing.T) {
 	e := New()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -1537,6 +1629,23 @@ func TestAutoHeadExplicitHeadTakesPrecedence(t *testing.T) {
 	assert.Equal(t, http.StatusTeapot, rec.Code)
 	assert.Equal(t, "explicit-head", rec.Header().Get("X-Custom-Header"))
 	assert.Equal(t, "", rec.Body.String())
+}
+
+func TestRouterAutoHandleHEAD_AllowHeader(t *testing.T) {
+	e := NewWithConfig(Config{
+		Router: NewRouter(RouterConfig{AutoHandleHEAD: true}),
+	})
+	e.GET("/users", func(c *Context) error {
+		return c.String(http.StatusOK, "users")
+	})
+
+	for _, method := range []string{http.MethodPut, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/users", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		assert.Equal(t, "OPTIONS, GET, HEAD", rec.Header().Get(HeaderAllow), method)
+	}
 }
 
 func TestRouterAutoHandleHEAD_PathParams(t *testing.T) {

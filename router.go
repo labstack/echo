@@ -93,13 +93,14 @@ type RouterConfig struct {
 	// and path will return an error.
 	AllowOverwritingRoute bool
 
-	// UnescapePathParamValues forces router to unescape path parameter values before setting them in context.
+	// UnescapePathParamValues unescapes parameter values extracted from URL.RawPath before setting them in context.
+	// Values extracted from the already-decoded URL.Path are not unescaped again.
 	UnescapePathParamValues bool
 
-	// UseEscapedPathForMatching forces router to use an escaped path (req.URL.RawPath instead of req.URL.Path) for matching.
-	// Difference between URL.RawPath and URL.Path is:
-	//  * URL.Path is where request path is stored. Value is stored in decoded form: /%47%6f%2f becomes /Go/.
-	//  * URL.RawPath is an optional field which only gets set if the default encoding is different from Path.
+	// UseEscapedPathForMatching controls which request path is used for matching.
+	// Despite its historical name, true selects the decoded req.URL.Path.
+	// The default (false) prefers req.URL.RawPath when present and otherwise uses req.URL.Path.
+	// URL.RawPath is optional and is set only when the original escaping differs from the default encoding of URL.Path.
 	UseEscapedPathForMatching bool
 
 	// AutoHandleHEAD enables automatic handling of HTTP HEAD requests by
@@ -327,7 +328,7 @@ func (m *routeMethods) updateAllowHeader() {
 		buf.WriteString(", ")
 		buf.WriteString(http.MethodGet)
 	}
-	if hasAnyMethod || m.head != nil {
+	if hasAnyMethod || m.head != nil || (m.get != nil && m.get.wrappedHeadHandler != nil) { // AutoHandleHEAD serves HEAD with GET
 		buf.WriteString(", ")
 		buf.WriteString(http.MethodHead)
 	}
@@ -389,7 +390,7 @@ func (r *DefaultRouter) Routes() Routes {
 // Remove unregisters registered route
 func (r *DefaultRouter) Remove(method string, path string) error {
 	currentNode := r.tree
-	if currentNode == nil || (currentNode.isLeaf && !currentNode.isHandler) {
+	if currentNode == nil || (currentNode.isLeaf && !currentNode.hasRoute()) {
 		return errors.New("router has no routes to remove")
 	}
 
@@ -407,7 +408,7 @@ func (r *DefaultRouter) Remove(method string, path string) error {
 		searchOffset += len(currentNode.prefix)
 
 		if search == "" {
-			if currentNode.isHandler {
+			if currentNode.hasRoute() {
 				nodeToRemove = currentNode
 			}
 			break
@@ -420,10 +421,6 @@ func (r *DefaultRouter) Remove(method string, path string) error {
 	}
 
 	if nodeToRemove == nil {
-		return errors.New("could not find route to remove by given path")
-	}
-
-	if !nodeToRemove.isHandler {
 		return errors.New("could not find route to remove by given path")
 	}
 
@@ -446,7 +443,7 @@ func (r *DefaultRouter) Remove(method string, path string) error {
 	nodeToRemove.setHandler(method, nil)
 	r.routes = append(r.routes[:rIndex], r.routes[rIndex+1:]...)
 
-	if !nodeToRemove.isHandler && nodeToRemove.isLeaf {
+	if !nodeToRemove.hasRoute() && nodeToRemove.isLeaf {
 		// TODO: if !nodeToRemove.isLeaf and has at least 2 children merge paths for remaining nodes?
 		current := nodeToRemove
 		for {
@@ -475,7 +472,7 @@ func (r *DefaultRouter) Remove(method string, path string) error {
 			}
 
 			parent.refreshLeaf()
-			if !parent.isLeaf || parent.isHandler {
+			if !parent.isLeaf || parent.hasRoute() {
 				break
 			}
 			current = parent
@@ -779,6 +776,11 @@ func (n *node) refreshLeaf() {
 	n.isLeaf = len(n.staticChildren) == 0 && n.paramChild == nil && n.anyChild == nil
 }
 
+// hasRoute reports whether the node has a route, a RouteNotFound route included.
+func (n *node) hasRoute() bool {
+	return n.isHandler || n.methods.notFoundHandler != nil
+}
+
 func (n *node) addStaticChild(c *node) {
 	n.staticChildren = append(n.staticChildren, c)
 	n.scLabels = append(n.scLabels, c.label)
@@ -930,7 +932,8 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 
 	req := c.Request()
 	path := req.URL.Path
-	if !r.useEscapedPathForRouting && req.URL.RawPath != "" {
+	useRawPath := !r.useEscapedPathForRouting && req.URL.RawPath != ""
+	if useRawPath {
 		// Difference between URL.RawPath and URL.Path is:
 		//  * URL.Path is where request path is stored. Value is stored in decoded form: /%47%6f%2f becomes /Go/.
 		//  * URL.RawPath is an optional field which only gets set if the default encoding is different from Path.
@@ -1185,7 +1188,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		}
 	}
 
-	if r.unescapePathParamValues {
+	if r.unescapePathParamValues && useRawPath {
 		// See issue #1531, #1258 - there are cases when path parameter need to be unescaped
 		for i, p := range pathValues {
 			tmpVal, err := url.PathUnescape(p.Value)

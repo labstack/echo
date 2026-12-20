@@ -254,19 +254,19 @@ var DefaultRateLimiterMemoryStoreConfig = RateLimiterMemoryStoreConfig{
 
 // Allow implements RateLimiterStore.Allow
 func (store *RateLimiterMemoryStore) Allow(identifier string) (bool, error) {
-	_, allowed := store.allow(identifier)
+	allowed, _, _ := store.allow(identifier, false)
 	return allowed, nil
 }
 
 // AllowContext implements RateLimiterStoreContext: it makes the allow/deny decision
 // and sets the X-RateLimit-* (and Retry-After when denied) response headers.
 func (store *RateLimiterMemoryStore) AllowContext(c *echo.Context, identifier string) (bool, error) {
-	limiter, allowed := store.allow(identifier)
-	store.setRateLimitHeaders(c, limiter, allowed)
+	allowed, remaining, retryAfter := store.allow(identifier, true)
+	store.setRateLimitHeaders(c, allowed, remaining, retryAfter)
 	return allowed, nil
 }
 
-func (store *RateLimiterMemoryStore) allow(identifier string) (*rate.Limiter, bool) {
+func (store *RateLimiterMemoryStore) allow(identifier string, withMetadata bool) (allowed bool, remaining int, retryAfter time.Duration) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 
@@ -281,22 +281,34 @@ func (store *RateLimiterMemoryStore) allow(identifier string) (*rate.Limiter, bo
 	if now.Sub(store.lastCleanup) > store.expiresIn {
 		store.cleanupStaleVisitors(now)
 	}
-	return limiter.Limiter, limiter.AllowN(now, 1)
+	allowed = limiter.AllowN(now, 1)
+	if !withMetadata {
+		return allowed, 0, 0
+	}
+
+	// Snapshot tokens under store.mutex at the same timestamp as AllowN without
+	// calling ReserveN/Cancel, which would mutate the limiter and leak negative
+	// token debt under concurrent denied requests.
+	tokens := limiter.TokensAt(now)
+	remaining = max(int(math.Floor(tokens)), 0)
+	if !allowed && store.burst > 0 && store.rate > 0 && !math.IsInf(store.rate, 0) {
+		if needed := 1 - tokens; needed > 0 {
+			duration := (needed / store.rate) * float64(time.Second)
+			if duration < float64(math.MaxInt64) {
+				retryAfter = time.Duration(duration)
+			}
+		}
+	}
+	return allowed, remaining, retryAfter
 }
 
-func (store *RateLimiterMemoryStore) setRateLimitHeaders(c *echo.Context, limiter *rate.Limiter, allowed bool) {
+func (store *RateLimiterMemoryStore) setRateLimitHeaders(c *echo.Context, allowed bool, remaining int, retryAfter time.Duration) {
 	header := c.Response().Header()
 	header.Set(HeaderXRateLimitLimit, strconv.Itoa(store.burst))
-
-	remaining := max(int(math.Floor(limiter.Tokens())), 0)
 	header.Set(HeaderXRateLimitRemaining, strconv.Itoa(remaining))
 
-	if !allowed {
-		reservation := limiter.ReserveN(store.timeNow(), 1)
-		if delay := reservation.Delay(); delay > 0 {
-			header.Set(echo.HeaderRetryAfter, strconv.Itoa(int(math.Ceil(delay.Seconds()))))
-		}
-		reservation.Cancel()
+	if !allowed && retryAfter > 0 {
+		header.Set(echo.HeaderRetryAfter, strconv.FormatInt(int64(math.Ceil(retryAfter.Seconds())), 10))
 	}
 }
 

@@ -1,5 +1,108 @@
 # Changelog
 
+## v5.5.0 - 2026-12-11
+
+This release changes behavior in several places, listed under **Behavior changes**. Read them before upgrading.
+
+**Fixes**
+
+* **Response:** a `Flush` called from a `Response.Before` callback no longer runs the `Before` callbacks again, which overflowed the stack since v5.4.7. The flush now runs once the header is written. In [#3184](https://github.com/labstack/echo/pull/3184).
+* **StartTLS:** `StartConfig.StartTLS` clones `TLSConfig` before adding the certificate instead of changing the caller's config. Servers that shared one base `*tls.Config` could overwrite each other's certificates, and concurrent starts raced. In [#3250](https://github.com/labstack/echo/pull/3250).
+* **JSONP:** the status, headers and callback prefix are written when the serializer first writes or flushes, so a serializer that fails before writing returns its error to the error handler instead of a committed response. Fixes [#3255](https://github.com/labstack/echo/issues/3255) in [#3256](https://github.com/labstack/echo/pull/3256).
+* **Stream:** `Context.Stream` sends the status with the first write, so a read error before the first chunk reaches the error handler instead of producing an empty success response. In [#3261](https://github.com/labstack/echo/pull/3261).
+* **Binding:**
+  * Binding into an embedded scalar pointer such as ``struct { *Identifier `query:"id"` }`` no longer panics. In [#3244](https://github.com/labstack/echo/pull/3244).
+  * `BindBody` matches the request media type case-insensitively, so `Content-Type: Application/JSON` no longer returns 415. In [#3213](https://github.com/labstack/echo/pull/3213).
+* **Context:**
+  * `SetRequest` clears the cached query parameters, so `QueryParam`, `QueryParams` and query binding see the new request. In [#3252](https://github.com/labstack/echo/pull/3252).
+  * `Reset` clears the path value backing array, so a pooled context no longer keeps strings from earlier request paths. In [#3247](https://github.com/labstack/echo/pull/3247).
+* **Router:**
+  * `Router.Remove` handles `RouteNotFound` routes: it removes them by method `echo.RouteNotFound` and keeps them when a route on the same path is removed. In [#3270](https://github.com/labstack/echo/pull/3270).
+  * With `AutoHandleHEAD`, the `Allow` header lists `HEAD` when a GET route serves it. In [#3271](https://github.com/labstack/echo/pull/3271).
+  * With `AutoHandleHEAD`, a HEAD response keeps the `Content-Type` that `net/http` infers for the GET response. In [#3249](https://github.com/labstack/echo/pull/3249).
+* **CSRF middleware:** `CSRFConfig.ErrorHandler` is called when a `Sec-Fetch-Site` check rejects a request, as it already was for token errors. In [#3251](https://github.com/labstack/echo/pull/3251).
+* **CORS middleware:** `Access-Control-Allow-Origin` returns the request's origin as sent, not the configured spelling, when the two differ only in case. Browsers rejected the configured spelling. In [#3245](https://github.com/labstack/echo/pull/3245).
+* **Rewrite middleware:** two routers that share a map of regex rules no longer see each other's string rules. In [#3246](https://github.com/labstack/echo/pull/3246).
+* **Decompress middleware:** `Content-Encoding: x-gzip` request bodies are decompressed like `gzip`. In [#3260](https://github.com/labstack/echo/pull/3260).
+* **BodyDump middleware:** bytes accepted by a short write are kept in the dump. In [#3211](https://github.com/labstack/echo/pull/3211).
+* **Recover middleware:** a negative `StackSize` is rejected when the middleware is built instead of panicking during recovery. In [#3210](https://github.com/labstack/echo/pull/3210).
+* **Performance:** `QueryParam` skips query segments whose key cannot match the name. In [#3215](https://github.com/labstack/echo/pull/3215).
+* **Docs:** KeyAuth documents 401 as the default status for a missing key, and a comment typo in `bind.go` is fixed. In [#3209](https://github.com/labstack/echo/pull/3209) and [#3231](https://github.com/labstack/echo/pull/3231).
+
+**Behavior changes**
+
+* **StartTLS:** Echo no longer adds the certificate to the caller's `TLSConfig`. Two setups that relied on it now fail the handshake with `tls: unrecognized name`: a listener built with `tls.NewListener(raw, cfg)` and passed with the same `cfg`, and a `GetConfigForClient` callback that returns `cfg.Clone()`. Set `cfg.Certificates` yourself in those setups.
+* **JSONP:** a custom `JSONSerializer` gets a wrapped writer from `c.Response()` during `JSONP`, as it already did during `JSON`. Use `echo.UnwrapResponse(c.Response())` instead of asserting `c.Response().(*echo.Response)`.
+* **Stream:** if the reader flushes `c.Response()` before returning its first chunk, the response is sent with status 200 instead of the status passed to `Stream`.
+* **CSRF:** an `ErrorHandler` that returns `nil` for a `Sec-Fetch-Site` rejection now produces an empty `200 OK`, as it already did for token errors.
+* **Binding:** a nil embedded pointer is now allocated during binding.
+* **Router:** `Remove` on a path that also has a `RouteNotFound` route keeps the `RouteNotFound` route.
+
+No new public API, dependency or minimum Go-version changes.
+
+## v5.4.7 - 2026-11-20
+
+**Security**
+
+* **Proxy middleware:** after routing, a `.` or `..` path segment (also encoded as `%2e`) was resolved by `Rewrite`/`RegexRewrite` or by the upstream into a path the router never matched. `GET /api/x/../admin/users` matched an unprotected `/api/*` proxy group but reached the upstream as `/admin/users`, skipping middleware such as authentication on `/api/admin`. After routing, Proxy now returns `400 Bad Request` for such paths, and rewrite targets in Proxy and the Rewrite middleware are applied literally instead of being resolved; a target with a dot segment or a leading `//` is rejected. Fixes [GHSA-w5j2-g3fc-pwr6](https://github.com/labstack/echo/security/advisories/GHSA-w5j2-g3fc-pwr6). Reported by AndyAnh174.
+* **Static files:** `Static`, `StaticFS`, `Group.Static` and `Group.StaticFS` with a prefix without a trailing slash registered `prefix*`, so `/assetsadmin/private.txt` was served from `<root>/admin/private.txt` for `e.Static("/assets", root)`, bypassing a guard on `/assets/admin`. They now register `prefix/*`, plus `prefix` for the redirect to `prefix/`. Fixes [GHSA-76qj-xf66-r429](https://github.com/labstack/echo/security/advisories/GHSA-76qj-xf66-r429). Reported by AndyAnh174.
+* **Static middleware on a group:** documented that `middleware.Static` attached with `Group#Use` is not protected by guards on routes inside the group or on nested groups, and that `Group#Static` should be used for files behind such guards. See [GHSA-5hp7-4fcm-57f9](https://github.com/labstack/echo/security/advisories/GHSA-5hp7-4fcm-57f9). Reported by AndyAnh174.
+
+**Fixes**
+
+* **Map binding:** binding path, query, header or form data into a map whose value type is not `string`, `[]string` or `any` returns an error instead of skipping the values, and named string types no longer panic. Fixes [#3235](https://github.com/labstack/echo/issues/3235) in [#3238](https://github.com/labstack/echo/pull/3238).
+* **Gzip middleware:** `Accept-Encoding` quality values are honored (`gzip;q=0` refuses gzip, `x-gzip` is accepted, substrings such as `notgzip` no longer match), and responses that already have a `Content-Encoding`, for example from a reverse proxy, are passed through instead of compressed twice. Also fixes `Write` reporting more bytes than given at the `MinLength` threshold, a truncated stream when a handler only flushes, and stale `Content-Length` and `Content-Encoding` headers. Fixes [#3232](https://github.com/labstack/echo/issues/3232) and [#2788](https://github.com/labstack/echo/issues/2788) in [#3239](https://github.com/labstack/echo/pull/3239).
+* **Response:** `Flush` commits an uncommitted response, `WriteHeader` passes 1xx informational codes (such as `103 Early Hints`) through without committing, and the built-in error handlers remove `Content-Encoding`, `Content-Length` and `Content-Disposition` before writing the error body. Fixes [#3240](https://github.com/labstack/echo/issues/3240), [#3241](https://github.com/labstack/echo/issues/3241) and [#3242](https://github.com/labstack/echo/issues/3242) in [#3243](https://github.com/labstack/echo/pull/3243).
+
+**Behavior changes**
+
+* After routing, Proxy rejects paths with `.`/`..` segments, and a Rewrite middleware attached after routing (on `Echo#Use`, a group or a route) applies its targets literally: relative targets and absolute URLs are rejected. `Echo#Pre` is unchanged.
+* `Static` and `StaticFS` return the `RouteInfo` of `prefix/*` instead of `prefix*`, and file names that only start with the prefix (for example `/img-logo.png` for `e.Static("/img-", dir)`) are no longer served.
+* Binding into an unsupported map type returns `400 Bad Request`.
+* A handler that sets `Content-Encoding` itself is assumed to have encoded the body; the Gzip middleware no longer compresses it.
+* Custom `HTTPErrorHandler`s still need to clear stale `Content-Encoding`, `Content-Length` and `Content-Disposition` themselves.
+
+No dependency or minimum Go-version changes.
+
+## v5.4.6 - 2026-11-14
+
+**Security**
+
+* **Proxy middleware:** a client could remove `X-Forwarded-Proto` from the upstream request by naming it in the `Connection` header, on plain HTTP requests and WebSocket upgrades. The proxy now sets `X-Forwarded-Proto` again after Go removes hop-by-hop headers, as it already does for `X-Real-IP`. Fixes [GHSA-h6x5-phvw-c55c](https://github.com/labstack/echo/security/advisories/GHSA-h6x5-phvw-c55c). Reported by zachary-satterly.
+
+**Behavior change**
+
+A custom balancer that replaces the request and sets its own `X-Forwarded-Proto` no longer reaches the upstream with that value; the proxy uses the scheme of the original request. A custom `ProxyConfig.Transport` can still set the header.
+
+No public API, dependency or minimum Go-version changes.
+
+## v5.4.5 - 2026-11-12
+
+**Security**
+
+* **Redirect middleware:** `HTTPSRedirect`, `HTTPSWWWRedirect`, `HTTPSNonWWWRedirect`, `WWWRedirect` and `NonWWWRedirect` now return `400 Bad Request` instead of redirecting when the host is empty, starts with `:` or `.`, contains `%`, or is empty after removing `www.`. Before this change, such hosts could produce an open redirect. The middleware no longer redirects `OPTIONS *` requests, maps `ws` and `wss` to `http` and `https` in redirect targets, and matches the `www.` prefix case-insensitively. Fixes [GHSA-3f6j-cw5h-qw9c](https://github.com/labstack/echo/security/advisories/GHSA-3f6j-cw5h-qw9c) ([#3217](https://github.com/labstack/echo/issues/3217)) in [#3220](https://github.com/labstack/echo/pull/3220).
+
+**Fixes**
+
+* **Trailing slash middleware:** `AddTrailingSlash` and `RemoveTrailingSlash` keep escaped path segments such as `%2F` in redirect and forward targets, so the request still matches its original route. Fixes [#3206](https://github.com/labstack/echo/issues/3206) in [#3221](https://github.com/labstack/echo/pull/3221).
+* **IPv6 zones:** `ExtractIPFromXFFHeader` and `ExtractIPFromRealIPHeader` trust zoned link-local proxy peers such as `[fe80::1%eth0]:8080`, with or without a port. Fixes [#3179](https://github.com/labstack/echo/issues/3179) in [#3222](https://github.com/labstack/echo/pull/3222).
+* **Header binding:** `BindHeaders` no longer panics on nil or empty header value slices. Fixes [#3169](https://github.com/labstack/echo/issues/3169) in [#3223](https://github.com/labstack/echo/pull/3223).
+
+**Behavior change**
+
+`Context.RealIP()` and `ExtractIPDirect()` now return a zoned link-local peer without its zone: `fe80::1`, not `fe80::1%eth0`. Update logs, allowlists or rate-limit keys that store the zoned form.
+
+No public API, dependency or minimum Go-version changes.
+
+## v5.4.4 - 2026-10-29
+
+**Proxy identity hardening**
+
+* Preserve the derived upstream `X-Real-IP` after hop-by-hop header stripping. A client can no longer remove that header with `Connection: X-Real-IP`, including duplicate or mixed-case nominations and WebSocket upgrades.
+* Capture the client identity once and preserve it across retries and balancer request replacement. Default and custom transports and extractors remain supported.
+* Add permanent regressions for HTTP forwarding, raw WebSocket upgrades, header nominations, and stateful extraction during request-swapping retries. Implementation: [#3200](https://github.com/labstack/echo/pull/3200).
+
+v5 already uses the connection peer by default. This release adds proxy header protection and does not change client-IP configuration or the affected ranges of the earlier default-IP CVEs. A missing identity header can affect an upstream that falls back to an untrusted source; no new client-IP migration, public API, dependency, or minimum Go-version change is introduced.
 
 ## v5.4.0 - 2026-09-27
 
