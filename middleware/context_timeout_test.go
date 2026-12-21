@@ -249,3 +249,32 @@ func TestContextTimeoutWithNegativeTimeout(t *testing.T) {
 	_, err := ContextTimeoutConfig{Timeout: -time.Second}.ToMiddleware()
 	assert.EqualError(t, err, "timeout must be positive")
 }
+
+func TestContextTimeoutPreservesParsedForm(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		return c.Request().ParseForm()
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "alice", req.PostForm.Get("name"))
+	assert.Equal(t, "alice", req.Form.Get("name"))
+}
+
+func TestContextTimeoutPreservesParsedFormOfReplacedRequest(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		c.SetRequest(c.Request().WithContext(context.Background()))
+		return c.Request().ParseForm()
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "alice", req.PostForm.Get("name"))
+	assert.Equal(t, "alice", req.Form.Get("name"))
+}
