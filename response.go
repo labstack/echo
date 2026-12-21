@@ -28,9 +28,11 @@ type Response struct {
 	writingHeader bool
 	// flushPending records a Flush requested while the header was being written.
 	flushPending bool
-	Status       int
-	Size         int64
-	Committed    bool
+	// flushingHeader means a delayed writer will flush after WriteHeader returns.
+	flushingHeader bool
+	Status         int
+	Size           int64
+	Committed      bool
 }
 
 // NewResponse creates a new instance of Response.
@@ -57,7 +59,7 @@ func (r *Response) WriteHeader(code int) {
 		r.logger.Error("echo: response already written to client")
 		return
 	}
-	if r.writeHeader(code) {
+	if r.writeHeader(code) && !r.flushingHeader {
 		r.Flush()
 	}
 }
@@ -161,6 +163,7 @@ func (r *Response) reset(w http.ResponseWriter) {
 	r.Committed = false
 	r.writingHeader = false
 	r.flushPending = false
+	r.flushingHeader = false
 }
 
 // UnwrapResponse unwraps given ResponseWriter to return contexts original Echo Response. rw has to implement
@@ -185,22 +188,28 @@ func isInformationalStatus(code int) bool {
 	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
 }
 
-// supportsFlush reports whether http.ResponseController can flush rw. It uses
-// the same lookup, except that *Response is skipped because its Flush only
-// delegates to the writer it wraps.
 func supportsFlush(rw http.ResponseWriter) bool {
+	_, ok := flushTarget(rw)
+	return ok
+}
+
+// flushTarget reports whether the writer supports flushing and returns the
+// first Response reached by ResponseController, if any. A wrapper with its
+// own flush method controls flushing itself.
+func flushTarget(rw http.ResponseWriter) (target *Response, supported bool) {
 	for {
-		if r, ok := rw.(*Response); ok {
-			rw = r.ResponseWriter
-			continue
-		}
 		switch t := rw.(type) {
+		case *Response:
+			if target == nil {
+				target = t
+			}
+			rw = t.ResponseWriter
 		case interface{ FlushError() error }, http.Flusher:
-			return true
+			return target, true
 		case interface{ Unwrap() http.ResponseWriter }:
 			rw = t.Unwrap()
 		default:
-			return false
+			return nil, false
 		}
 	}
 }
@@ -262,7 +271,8 @@ func (w *delayedStatusWriter) Flush() {
 
 func (w *delayedStatusWriter) FlushError() error {
 	if !w.committed {
-		if !supportsFlush(w.ResponseWriter) {
+		target, ok := flushTarget(w.ResponseWriter)
+		if !ok {
 			return http.ErrNotSupported
 		}
 		// Flushing sends the headers, so send the delayed status and content type first.
@@ -271,11 +281,11 @@ func (w *delayedStatusWriter) FlushError() error {
 		if w.status == 0 {
 			w.status = http.StatusOK
 		}
-		// Let Response commit and flush together. A separate WriteHeader
-		// could flush from a Before callback and discard that first error.
-		if r, ok := w.ResponseWriter.(*Response); ok && !r.Committed && !isInformationalStatus(w.status) {
-			r.Status = w.status
-			return r.FlushError()
+		// Keep wrapper WriteHeader hooks, but let the flush below cover
+		// any flush requested by a Before callback.
+		if target != nil && !target.flushingHeader {
+			target.flushingHeader = true
+			defer func() { target.flushingHeader = false }()
 		}
 		w.ResponseWriter.WriteHeader(w.status)
 	}

@@ -494,6 +494,36 @@ func TestDelayedStatusWriter_FlushError(t *testing.T) {
 	assert.Equal(t, 1, rec.flushes)
 }
 
+type statusOverrideWriter struct{ http.ResponseWriter }
+
+func (w statusOverrideWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w statusOverrideWriter) WriteHeader(int) {
+	w.ResponseWriter.WriteHeader(http.StatusAccepted)
+}
+
+func TestDelayedStatusWriter_FlushThroughWrapper(t *testing.T) {
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	res := NewResponse(rec, New().Logger)
+	res.Before(res.Flush)
+	w := &delayedStatusWriter{ResponseWriter: statusOverrideWriter{res}, status: http.StatusCreated}
+
+	require.ErrorIs(t, http.NewResponseController(w).Flush(), io.ErrClosedPipe)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, 1, rec.flushes)
+}
+
+func TestDelayedStatusWriter_FlushUsesWrapperFlush(t *testing.T) {
+	rec := httptest.NewRecorder()
+	res := NewResponse(rec, New().Logger)
+	wrapper := &flushingWrapper{ResponseWriter: res}
+	w := &delayedStatusWriter{ResponseWriter: wrapper}
+
+	require.NoError(t, http.NewResponseController(w).Flush())
+	assert.True(t, wrapper.flushed)
+	assert.False(t, rec.Flushed)
+}
+
 func TestResponseControllerFlushUnsupported(t *testing.T) {
 	res := NewResponse(new(testResponseWriter), New().Logger)
 	w := &delayedStatusWriter{ResponseWriter: res, status: http.StatusCreated}
