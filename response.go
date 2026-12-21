@@ -78,7 +78,7 @@ func (r *Response) WriteHeader(code int) {
 	}
 	if r.flushPending && !r.flushingHeader {
 		r.flushPending = false
-		err := flushWithHeader(r.ResponseWriter, r.Status)
+		err := flushWithHeader(r.ResponseWriter, r.Status, nil)
 		r.Committed = true
 		r.checkFlushError(err)
 		return
@@ -137,7 +137,7 @@ func (r *Response) FlushError() error {
 			r.Status = http.StatusOK
 		}
 		if !isInformationalStatus(r.Status) {
-			return flushWithHeader(r, r.Status)
+			return flushWithHeader(r, r.Status, nil)
 		}
 		r.WriteHeader(r.Status)
 	}
@@ -202,7 +202,7 @@ func isInformationalStatus(code int) bool {
 
 // flushWithHeader keeps middleware in charge of both WriteHeader and Flush.
 // Defer any Before flush until we know whether the wrapper forwarded its flush.
-func flushWithHeader(rw http.ResponseWriter, status int) error {
+func flushWithHeader(rw http.ResponseWriter, status int, original *Response) error {
 	pending := make([]*Response, 0, 2)
 	defer func() {
 		for _, r := range pending {
@@ -212,7 +212,12 @@ func flushWithHeader(rw http.ResponseWriter, status int) error {
 	}()
 	for w := rw; ; {
 		r, err := UnwrapResponse(w)
-		if err != nil || r.flushingHeader {
+		if err != nil {
+			// A middleware writer may forward WriteHeader and FlushError
+			// without exposing Unwrap. The Context still knows its Response.
+			r, original = original, nil
+		}
+		if r == nil || r.flushingHeader {
 			break
 		}
 		pending = append(pending, r)
@@ -225,7 +230,11 @@ func flushWithHeader(rw http.ResponseWriter, status int) error {
 	// callback still needs its own flush. A forwarded flush clears the flag.
 	for _, r := range pending {
 		if r.flushPending {
-			r.Flush()
+			if flushErr := r.FlushError(); err == nil {
+				err = flushErr
+			} else if flushErr != nil {
+				err = errors.Join(err, flushErr)
+			}
 		}
 	}
 	return err
@@ -257,6 +266,7 @@ func supportsFlush(rw http.ResponseWriter) bool {
 // Leave it empty when the caller already set the header, as JSON does.
 type delayedStatusWriter struct {
 	http.ResponseWriter
+	original    *Response
 	committed   bool
 	status      int
 	contentType string
@@ -317,7 +327,7 @@ func (w *delayedStatusWriter) FlushError() error {
 		if w.status == 0 {
 			w.status = http.StatusOK
 		}
-		return flushWithHeader(w.ResponseWriter, w.status)
+		return flushWithHeader(w.ResponseWriter, w.status, w.original)
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }

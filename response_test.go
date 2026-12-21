@@ -525,11 +525,10 @@ func TestResponseControllerFlushThroughFlusher(t *testing.T) {
 			}
 			outer := NewResponse(writer, logger)
 			err := http.NewResponseController(outer).Flush()
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
 			if forward {
-				assert.ErrorIs(t, err, io.ErrClosedPipe)
 				assert.Equal(t, http.StatusAccepted, rec.Code)
 			} else {
-				assert.NoError(t, err)
 				assert.True(t, wrapper.flushed)
 			}
 			assert.Equal(t, 1, rec.flushes)
@@ -537,6 +536,49 @@ func TestResponseControllerFlushThroughFlusher(t *testing.T) {
 			assert.Equal(t, 2, rec.flushes)
 		})
 	}
+}
+
+// This middleware forwards FlushError without exposing Unwrap.
+type opaqueFlushWriter struct{ http.ResponseWriter }
+
+func (w opaqueFlushWriter) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func TestContextJSONFlushThroughOpaqueWriter(t *testing.T) {
+	e := New()
+	e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+		return http.NewResponseController(c.Response()).Flush()
+	}}
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+	inner := c.Response().(*Response)
+	inner.Before(inner.Flush)
+	c.SetResponse(opaqueFlushWriter{inner})
+
+	require.ErrorIs(t, c.JSON(http.StatusCreated, nil), io.ErrClosedPipe)
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, 1, rec.flushes)
+	require.NoError(t, http.NewResponseController(c.Response()).Flush())
+	assert.Equal(t, 2, rec.flushes)
+}
+
+type localFlushErrorWriter struct{ statusOverrideWriter }
+
+func (w localFlushErrorWriter) FlushError() error { return io.ErrShortWrite }
+
+func TestDelayedStatusWriter_FlushReturnsBothErrors(t *testing.T) {
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	inner := NewResponse(rec, New().Logger)
+	inner.Before(inner.Flush)
+	w := &delayedStatusWriter{ResponseWriter: localFlushErrorWriter{statusOverrideWriter{inner}}}
+
+	err := http.NewResponseController(w).Flush()
+	assert.ErrorIs(t, err, io.ErrShortWrite)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.Equal(t, 1, rec.flushes)
+	require.NoError(t, inner.FlushError())
+	assert.Equal(t, 2, rec.flushes)
 }
 
 func TestResponseControllerFlushNestedBefore(t *testing.T) {
