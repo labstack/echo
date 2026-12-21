@@ -618,7 +618,6 @@ func TestDecompress_RemovesHeadersOfCompressedBody(t *testing.T) {
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Values(echo.HeaderContentEncoding))
-		assert.Empty(t, r.Header.Values(echo.HeaderContentLength))
 		b, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		_, _ = w.Write(b)
@@ -639,6 +638,56 @@ func TestDecompress_RemovesHeadersOfCompressedBody(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, body, rec.Body.String())
+	// net/http does not send the header value upstream, so check the request itself.
+	assert.Empty(t, req.Header.Values(echo.HeaderContentLength))
+}
+
+func TestDecompress_RepeatedContentEncoding(t *testing.T) {
+	inner, err := gzipString("test")
+	require.NoError(t, err)
+	outer, err := gzipString(string(inner))
+	require.NoError(t, err)
+
+	e := echo.New()
+	e.Use(Decompress(), Decompress())
+	e.POST("/", func(c *echo.Context) error {
+		assert.Empty(t, c.Request().Header.Values(echo.HeaderContentEncoding))
+		b, err := io.ReadAll(c.Request().Body)
+		assert.NoError(t, err)
+		return c.String(http.StatusOK, string(b))
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(outer))
+	req.Header.Add(echo.HeaderContentEncoding, GZIPEncoding)
+	req.Header.Add(echo.HeaderContentEncoding, GZIPEncoding)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, "test", rec.Body.String())
+}
+
+func TestDecompress_GetBodyReturnsDecompressedBody(t *testing.T) {
+	gz, err := gzipString("test")
+	require.NoError(t, err)
+
+	h := DecompressWithConfig(DecompressConfig{MaxDecompressedSize: 4})(func(c *echo.Context) error {
+		for range 2 {
+			body, err := c.Request().GetBody()
+			require.NoError(t, err)
+			b, err := io.ReadAll(body)
+			assert.NoError(t, err)
+			assert.Equal(t, "test", string(b))
+			assert.NoError(t, body.Close())
+		}
+		return nil
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(gz))
+	req.Header.Set(echo.HeaderContentEncoding, GZIPEncoding)
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(gz)), nil
+	}
+	assert.NoError(t, h(echo.New().NewContext(req, httptest.NewRecorder())))
 }
 
 func TestIsGzipContentEncoding(t *testing.T) {
