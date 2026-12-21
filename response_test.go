@@ -505,6 +505,40 @@ func (w statusOverrideWriter) WriteHeader(int) {
 	w.ResponseWriter.WriteHeader(http.StatusAccepted)
 }
 
+type forwardingFlushWriter struct{ statusOverrideWriter }
+
+func (w forwardingFlushWriter) FlushError() error {
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func TestResponseControllerFlushThroughFlusher(t *testing.T) {
+	for _, forward := range []bool{true, false} {
+		t.Run(fmt.Sprintf("forward=%t", forward), func(t *testing.T) {
+			logger := New().Logger
+			rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+			inner := NewResponse(rec, logger)
+			inner.Before(inner.Flush)
+			wrapper := &flushingWrapper{ResponseWriter: inner}
+			var writer http.ResponseWriter = wrapper
+			if forward {
+				writer = forwardingFlushWriter{statusOverrideWriter{inner}}
+			}
+			outer := NewResponse(writer, logger)
+			err := http.NewResponseController(outer).Flush()
+			if forward {
+				assert.ErrorIs(t, err, io.ErrClosedPipe)
+				assert.Equal(t, http.StatusAccepted, rec.Code)
+			} else {
+				assert.NoError(t, err)
+				assert.True(t, wrapper.flushed)
+			}
+			assert.Equal(t, 1, rec.flushes)
+			require.NoError(t, inner.FlushError())
+			assert.Equal(t, 2, rec.flushes)
+		})
+	}
+}
+
 func TestResponseControllerFlushNestedBefore(t *testing.T) {
 	logger := New().Logger
 	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
