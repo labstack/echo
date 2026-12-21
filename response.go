@@ -271,6 +271,12 @@ func (w *delayedStatusWriter) FlushError() error {
 		if w.status == 0 {
 			w.status = http.StatusOK
 		}
+		// Let Response commit and flush together. A separate WriteHeader
+		// could flush from a Before callback and discard that first error.
+		if r, ok := w.ResponseWriter.(*Response); ok && !r.Committed && !isInformationalStatus(w.status) {
+			r.Status = w.status
+			return r.FlushError()
+		}
 		w.ResponseWriter.WriteHeader(w.status)
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()

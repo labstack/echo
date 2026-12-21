@@ -480,10 +480,16 @@ func TestDelayedStatusWriter_FlushError(t *testing.T) {
 	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
 	res := NewResponse(rec, New().Logger)
 	w := &delayedStatusWriter{ResponseWriter: res, contentType: "application/json"}
+	res.Before(func() {
+		assert.Equal(t, http.StatusOK, res.Status)
+		res.Flush()
+		assert.Zero(t, rec.flushes)
+		res.Status = http.StatusCreated
+	})
 
 	require.ErrorIs(t, http.NewResponseController(w).Flush(), io.ErrClosedPipe)
 	assert.True(t, w.committed)
-	assert.Equal(t, http.StatusOK, res.Status)
+	assert.Equal(t, http.StatusCreated, rec.Code)
 	assert.Equal(t, "application/json", rec.Result().Header.Get(HeaderContentType))
 	assert.Equal(t, 1, rec.flushes)
 }
@@ -688,6 +694,18 @@ func TestDelayedStatusWriter_Flush_SendsDelayedStatus(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, res.Status)
 	assert.True(t, res.Committed)
 	assert.True(t, rec.Flushed)
+}
+
+func TestDelayedStatusWriter_FlushInformational(t *testing.T) {
+	rec := &flushCountingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+	res := NewResponse(rec, New().Logger)
+	w := &delayedStatusWriter{ResponseWriter: res, status: http.StatusEarlyHints}
+
+	require.NoError(t, http.NewResponseController(w).Flush())
+	assert.Equal(t, http.StatusEarlyHints, rec.Code) // recorder retains the first header
+	assert.True(t, res.Committed)
+	assert.Equal(t, http.StatusOK, res.Status)
+	assert.Equal(t, 1, rec.flushes)
 }
 
 func TestDelayedStatusWriter_Flush_PanicsBeforeCommit(t *testing.T) {
