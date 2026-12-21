@@ -125,6 +125,10 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				// -1 means explicitly unlimited (not recommended)
 				c.Request().Body = gr
 			}
+			// The headers describe the compressed body. Without removing them the next reader of the request, for example
+			// the upstream of the Proxy middleware, would try to decompress the body again.
+			c.Request().Header.Del(echo.HeaderContentEncoding)
+			c.Request().Header.Del(echo.HeaderContentLength)
 			c.Request().ContentLength = -1
 
 			return next(c)

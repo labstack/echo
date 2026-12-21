@@ -10,12 +10,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDecompress(t *testing.T) {
@@ -37,7 +40,7 @@ func TestDecompress(t *testing.T) {
 	err := h(c)
 	assert.NoError(t, err)
 
-	assert.Equal(t, GZIPEncoding, req.Header.Get(echo.HeaderContentEncoding))
+	assert.Empty(t, req.Header.Get(echo.HeaderContentEncoding))
 	b, err := io.ReadAll(req.Body)
 	assert.NoError(t, err)
 	assert.Equal(t, body, string(b))
@@ -99,7 +102,7 @@ func TestDecompressWithConfig_DefaultConfig(t *testing.T) {
 	err := h(c)
 	assert.NoError(t, err)
 
-	assert.Equal(t, GZIPEncoding, req.Header.Get(echo.HeaderContentEncoding))
+	assert.Empty(t, req.Header.Get(echo.HeaderContentEncoding))
 	b, err := io.ReadAll(req.Body)
 	assert.NoError(t, err)
 	assert.Equal(t, body, string(b))
@@ -606,6 +609,36 @@ func TestDecompressContentEncodingXGzip(t *testing.T) {
 			assert.Equal(t, body, rec.Body.String())
 		})
 	}
+}
+
+func TestDecompress_RemovesHeadersOfCompressedBody(t *testing.T) {
+	body := `{"name":"echo"}`
+	gz, err := gzipString(body)
+	require.NoError(t, err)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Values(echo.HeaderContentEncoding))
+		assert.Empty(t, r.Header.Values(echo.HeaderContentLength))
+		b, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		_, _ = w.Write(b)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+
+	e := echo.New()
+	e.Use(Decompress())
+	e.Use(Proxy(NewRoundRobinBalancer([]*ProxyTarget{{URL: target}})))
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(gz))
+	req.Header.Set(echo.HeaderContentEncoding, GZIPEncoding)
+	req.Header.Set(echo.HeaderContentLength, strconv.Itoa(len(gz)))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, body, rec.Body.String())
 }
 
 func TestIsGzipContentEncoding(t *testing.T) {
