@@ -30,9 +30,11 @@ type Response struct {
 	flushPending bool
 	// flushingHeader means an enclosing writer will flush after WriteHeader returns.
 	flushingHeader bool
-	Status         int
-	Size           int64
-	Committed      bool
+	// flushFallback tracks the prior Echo response when WrapMiddleware hides it behind a writer without Unwrap.
+	flushFallback *Response
+	Status        int
+	Size          int64
+	Committed     bool
 }
 
 // NewResponse creates a new instance of Response.
@@ -78,7 +80,7 @@ func (r *Response) WriteHeader(code int) {
 	}
 	if r.flushPending && !r.flushingHeader {
 		r.flushPending = false
-		err := flushWithHeader(r.ResponseWriter, r.Status, nil)
+		err := flushWithHeader(r.ResponseWriter, r.Status, r.flushFallback)
 		r.Committed = true
 		r.checkFlushError(err)
 		return
@@ -176,6 +178,7 @@ func (r *Response) reset(w http.ResponseWriter) {
 	r.writingHeader = false
 	r.flushPending = false
 	r.flushingHeader = false
+	r.flushFallback = nil
 }
 
 // UnwrapResponse unwraps given ResponseWriter to return contexts original Echo Response. rw has to implement
@@ -202,7 +205,7 @@ func isInformationalStatus(code int) bool {
 
 // flushWithHeader keeps middleware in charge of both WriteHeader and Flush.
 // Defer any Before flush until we know whether the wrapper forwarded its flush.
-func flushWithHeader(rw http.ResponseWriter, status int, original *Response) error {
+func flushWithHeader(rw http.ResponseWriter, status int, fallback *Response) error {
 	pending := make([]*Response, 0, 2)
 	defer func() {
 		for _, r := range pending {
@@ -213,15 +216,18 @@ func flushWithHeader(rw http.ResponseWriter, status int, original *Response) err
 	for w := rw; ; {
 		r, err := UnwrapResponse(w)
 		if err != nil {
-			// A middleware writer may forward WriteHeader and FlushError
-			// without exposing Unwrap. The Context still knows its Response.
-			r, original = original, nil
+			// Context and WrapMiddleware can still identify the response
+			// passed to middleware that forwards calls without Unwrap.
+			r, fallback = fallback, nil
 		}
 		if r == nil || r.flushingHeader {
 			break
 		}
 		pending = append(pending, r)
 		r.flushingHeader = true
+		if r.flushFallback != nil {
+			fallback = r.flushFallback
+		}
 		w = r.ResponseWriter
 	}
 	rw.WriteHeader(status)

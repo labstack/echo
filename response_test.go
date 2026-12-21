@@ -545,6 +545,28 @@ func (w opaqueFlushWriter) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
+func TestResponseControllerFlushThroughWrapMiddleware(t *testing.T) {
+	e := New()
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+	wrap := WrapMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			inner := w.(*Response)
+			inner.Before(inner.Flush)
+			next.ServeHTTP(opaqueFlushWriter{w}, r)
+		})
+	})
+	handler := func(c *Context) error {
+		return http.NewResponseController(c.Response()).Flush()
+	}
+
+	// Both middlewares hide a Response whose Before callback requests a flush.
+	require.ErrorIs(t, wrap(wrap(handler))(c), io.ErrClosedPipe)
+	assert.Equal(t, 1, rec.flushes)
+	require.NoError(t, handler(c))
+	assert.Equal(t, 2, rec.flushes)
+}
+
 func TestContextJSONFlushThroughOpaqueWriter(t *testing.T) {
 	e := New()
 	e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
