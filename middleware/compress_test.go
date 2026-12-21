@@ -613,6 +613,78 @@ func TestGzipWithStatic(t *testing.T) {
 	}
 }
 
+func TestGzip_DoesNotCompressPartialContent(t *testing.T) {
+	content := strings.Repeat("0123456789", 100)
+	e := echo.New()
+	e.Use(Gzip())
+	e.GET("/file", func(c *echo.Context) error {
+		http.ServeContent(c.Response(), c.Request(), "file.txt", time.Time{}, strings.NewReader(content))
+		return nil
+	})
+
+	var testCases = []struct {
+		name             string
+		rangeHeader      string
+		expectStatus     int
+		expectEncoding   string
+		expectRange      string
+		expectBodyLength string
+	}{
+		{name: "full response is compressed", expectStatus: http.StatusOK, expectEncoding: gzipScheme},
+		{
+			name:             "single range",
+			rangeHeader:      "bytes=10-19",
+			expectStatus:     http.StatusPartialContent,
+			expectRange:      "bytes 10-19/1000",
+			expectBodyLength: "10",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/file", nil)
+			req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.expectStatus, rec.Code)
+			assert.Equal(t, tc.expectEncoding, rec.Header().Get(echo.HeaderContentEncoding))
+			assert.Equal(t, tc.expectRange, rec.Header().Get("Content-Range"))
+			assert.Equal(t, tc.expectBodyLength, rec.Header().Get(echo.HeaderContentLength))
+			assert.Equal(t, echo.HeaderAcceptEncoding, rec.Header().Get(echo.HeaderVary))
+			if tc.expectStatus == http.StatusPartialContent {
+				assert.Equal(t, content[10:20], rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestGzip_DoesNotCompressPartialContentFromResponseStatus(t *testing.T) {
+	e := echo.New()
+	e.Use(Gzip())
+	e.GET("/file", func(c *echo.Context) error {
+		res, err := echo.UnwrapResponse(c.Response())
+		if err != nil {
+			return err
+		}
+		res.Header().Set("Content-Range", "bytes 0-3/10")
+		res.Status = http.StatusPartialContent
+		_, err = c.Response().Write([]byte("test"))
+		return err
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/file", nil)
+	req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusPartialContent, rec.Code)
+	assert.Empty(t, rec.Header().Get(echo.HeaderContentEncoding))
+	assert.Equal(t, "test", rec.Body.String())
+}
+
 func TestGzipWithMinLength(t *testing.T) {
 	e := echo.New()
 	// Minimal response length
