@@ -28,7 +28,7 @@ type Response struct {
 	writingHeader bool
 	// flushPending records a Flush requested while the header was being written.
 	flushPending bool
-	// flushingHeader means a delayed writer will flush after WriteHeader returns.
+	// flushingHeader means an enclosing writer will flush after WriteHeader returns.
 	flushingHeader bool
 	Status         int
 	Size           int64
@@ -59,13 +59,13 @@ func (r *Response) WriteHeader(code int) {
 		r.logger.Error("echo: response already written to client")
 		return
 	}
-	if r.writeHeader(code) && !r.flushingHeader {
+	if r.writeHeader(code, r.flushingHeader) {
 		r.Flush()
 	}
 }
 
-// writeHeader reports whether a Before callback requested a flush.
-func (r *Response) writeHeader(code int) bool {
+// writeHeader reports whether a Before callback still needs a flush.
+func (r *Response) writeHeader(code int, flushing bool) bool {
 	if isInformationalStatus(code) {
 		// Informational responses precede the final status and do not commit the response.
 		r.ResponseWriter.WriteHeader(code)
@@ -80,9 +80,13 @@ func (r *Response) writeHeader(code int) bool {
 	for _, fn := range r.beforeFuncs {
 		fn()
 	}
-	r.ResponseWriter.WriteHeader(r.Status)
+	if flushing || r.flushPending {
+		writeHeaderForFlush(r.ResponseWriter, r.Status)
+	} else {
+		r.ResponseWriter.WriteHeader(r.Status)
+	}
 	r.Committed = true
-	return r.flushPending
+	return r.flushPending && !flushing
 }
 
 // Write writes the data to the connection as part of an HTTP reply.
@@ -114,6 +118,9 @@ func (r *Response) Flush() {
 
 // FlushError lets [http.ResponseController] report errors from the wrapped
 // writer. During a Before callback the flush is deferred and returns nil.
+//
+// Wrappers embedding *Response that override Flush should also override
+// FlushError. ResponseController prefers FlushError, including promoted methods.
 func (r *Response) FlushError() error {
 	if !r.Committed && !supportsFlush(r.ResponseWriter) {
 		return http.ErrNotSupported
@@ -128,7 +135,7 @@ func (r *Response) FlushError() error {
 			r.Status = http.StatusOK
 		}
 		// The flush below also covers any request from a Before callback.
-		r.writeHeader(r.Status)
+		r.writeHeader(r.Status, true)
 	}
 	return http.NewResponseController(r.ResponseWriter).Flush()
 }
@@ -186,6 +193,18 @@ func UnwrapResponse(rw http.ResponseWriter) (*Response, error) {
 // 101 Switching Protocols is final.
 func isInformationalStatus(code int) bool {
 	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
+}
+
+// writeHeaderForFlush keeps wrapper WriteHeader hooks while passing the
+// pending flush down to the next Response. Each Response does the same
+// for its own writer, stopping at a wrapper that handles flushing itself.
+func writeHeaderForFlush(rw http.ResponseWriter, status int) {
+	target, _ := flushTarget(rw)
+	if target != nil && !target.flushingHeader {
+		target.flushingHeader = true
+		defer func() { target.flushingHeader = false }()
+	}
+	rw.WriteHeader(status)
 }
 
 func supportsFlush(rw http.ResponseWriter) bool {
@@ -271,8 +290,7 @@ func (w *delayedStatusWriter) Flush() {
 
 func (w *delayedStatusWriter) FlushError() error {
 	if !w.committed {
-		target, ok := flushTarget(w.ResponseWriter)
-		if !ok {
+		if !supportsFlush(w.ResponseWriter) {
 			return http.ErrNotSupported
 		}
 		// Flushing sends the headers, so send the delayed status and content type first.
@@ -281,13 +299,7 @@ func (w *delayedStatusWriter) FlushError() error {
 		if w.status == 0 {
 			w.status = http.StatusOK
 		}
-		// Keep wrapper WriteHeader hooks, but let the flush below cover
-		// any flush requested by a Before callback.
-		if target != nil && !target.flushingHeader {
-			target.flushingHeader = true
-			defer func() { target.flushingHeader = false }()
-		}
-		w.ResponseWriter.WriteHeader(w.status)
+		writeHeaderForFlush(w.ResponseWriter, w.status)
 	}
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }

@@ -454,7 +454,10 @@ type failingFlushWriter struct {
 
 func (w *failingFlushWriter) FlushError() error {
 	w.flushes++
-	return io.ErrClosedPipe
+	if w.flushes == 1 {
+		return io.ErrClosedPipe
+	}
+	return nil
 }
 
 func TestResponseControllerFlushError(t *testing.T) {
@@ -472,7 +475,7 @@ func TestResponseControllerFlushError(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	assert.Equal(t, 1, rec.flushes)
 
-	require.ErrorIs(t, controller.Flush(), io.ErrClosedPipe)
+	require.NoError(t, controller.Flush())
 	assert.Equal(t, 2, rec.flushes)
 }
 
@@ -502,15 +505,40 @@ func (w statusOverrideWriter) WriteHeader(int) {
 	w.ResponseWriter.WriteHeader(http.StatusAccepted)
 }
 
-func TestDelayedStatusWriter_FlushThroughWrapper(t *testing.T) {
+func TestResponseControllerFlushNestedBefore(t *testing.T) {
+	logger := New().Logger
 	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
-	res := NewResponse(rec, New().Logger)
-	res.Before(res.Flush)
-	w := &delayedStatusWriter{ResponseWriter: statusOverrideWriter{res}, status: http.StatusCreated}
+	inner := NewResponse(rec, logger)
+	inner.Before(inner.Flush)
+	outer := NewResponse(statusOverrideWriter{inner}, logger)
+	outer.Before(outer.Flush)
+	controller := http.NewResponseController(outer)
 
-	require.ErrorIs(t, http.NewResponseController(w).Flush(), io.ErrClosedPipe)
-	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.ErrorIs(t, controller.Flush(), io.ErrClosedPipe)
 	assert.Equal(t, 1, rec.flushes)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	require.NoError(t, controller.Flush())
+	assert.Equal(t, 2, rec.flushes)
+}
+
+func TestDelayedStatusWriter_FlushThroughWrapper(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested=%t", nested), func(t *testing.T) {
+			logger := New().Logger
+			rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+			res := NewResponse(rec, logger)
+			res.Before(res.Flush)
+			var writer http.ResponseWriter = statusOverrideWriter{res}
+			if nested {
+				writer = NewResponse(writer, logger)
+			}
+			w := &delayedStatusWriter{ResponseWriter: writer, status: http.StatusCreated}
+
+			require.ErrorIs(t, http.NewResponseController(w).Flush(), io.ErrClosedPipe)
+			assert.Equal(t, http.StatusAccepted, rec.Code)
+			assert.Equal(t, 1, rec.flushes)
+		})
+	}
 }
 
 func TestDelayedStatusWriter_FlushUsesWrapperFlush(t *testing.T) {
