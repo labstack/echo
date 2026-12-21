@@ -87,7 +87,8 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return next(c)
 			}
 
-			if !isGzipContentEncoding(c.Request().Header.Get(echo.HeaderContentEncoding)) {
+			remaining, encoding := cutLastContentEncoding(c.Request().Header.Values(echo.HeaderContentEncoding))
+			if !isGzipContentEncoding(encoding) {
 				return next(c)
 			}
 
@@ -123,10 +124,9 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				}
 			}
 			// The headers describe the compressed body. Without removing them the next reader of the request, for example
-			// the upstream of the Proxy middleware, would try to decompress the body again. Only one coding was decoded, so
-			// a repeated Content-Encoding keeps its other lines.
-			if encodings := req.Header.Values(echo.HeaderContentEncoding); len(encodings) > 1 {
-				req.Header[echo.HeaderContentEncoding] = encodings[1:]
+			// the upstream of the Proxy middleware, would try to decompress the body again.
+			if remaining != "" {
+				req.Header.Set(echo.HeaderContentEncoding, remaining)
 			} else {
 				req.Header.Del(echo.HeaderContentEncoding)
 			}
@@ -166,6 +166,16 @@ func (config DecompressConfig) replayDecompressed(getBody func() (io.ReadCloser,
 		io.Reader
 		io.Closer
 	}{config.limitDecompressed(gr), compressed}, nil
+}
+
+// cutLastContentEncoding splits off the last content coding. Codings are listed in the order they were applied
+// (RFC 9110, section 8.4), so the last one has to be decoded first. Several header lines form one list.
+func cutLastContentEncoding(values []string) (remaining, last string) {
+	list := strings.Join(values, ",")
+	if i := strings.LastIndexByte(list, ','); i >= 0 {
+		remaining, list = strings.TrimSpace(list[:i]), list[i+1:]
+	}
+	return remaining, strings.TrimSpace(list)
 }
 
 // isGzipContentEncoding reports whether Content-Encoding is gzip.

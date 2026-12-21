@@ -642,28 +642,50 @@ func TestDecompress_RemovesHeadersOfCompressedBody(t *testing.T) {
 	assert.Empty(t, req.Header.Values(echo.HeaderContentLength))
 }
 
-func TestDecompress_RepeatedContentEncoding(t *testing.T) {
-	inner, err := gzipString("test")
-	require.NoError(t, err)
-	outer, err := gzipString(string(inner))
-	require.NoError(t, err)
+func TestDecompress_MultipleContentEncodings(t *testing.T) {
+	var testCases = []struct {
+		name      string
+		encodings []string
+		layers    int // how many times the body is gzipped
+		instances int // how many Decompress middlewares run
+		expect    []string
+	}{
+		{name: "repeated lines", encodings: []string{"gzip", "gzip"}, layers: 2, instances: 2},
+		{name: "comma-separated", encodings: []string{"gzip", "gzip, x-gzip"}, layers: 3, instances: 3},
+		{name: "gzip applied last", encodings: []string{"gzip", "br", "gzip"}, layers: 1, instances: 2, expect: []string{"gzip,br"}},
+		{name: "gzip not applied last", encodings: []string{"gzip, br"}, layers: 0, instances: 1, expect: []string{"gzip, br"}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte("test")
+			for range tc.layers {
+				var err error
+				body, err = gzipString(string(body))
+				require.NoError(t, err)
+			}
 
-	e := echo.New()
-	e.Use(Decompress(), Decompress())
-	e.POST("/", func(c *echo.Context) error {
-		assert.Empty(t, c.Request().Header.Values(echo.HeaderContentEncoding))
-		b, err := io.ReadAll(c.Request().Body)
-		assert.NoError(t, err)
-		return c.String(http.StatusOK, string(b))
-	})
+			e := echo.New()
+			for range tc.instances {
+				e.Use(Decompress())
+			}
+			e.POST("/", func(c *echo.Context) error {
+				assert.Equal(t, tc.expect, c.Request().Header.Values(echo.HeaderContentEncoding))
+				b, err := io.ReadAll(c.Request().Body)
+				assert.NoError(t, err)
+				return c.String(http.StatusOK, string(b))
+			})
 
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(outer))
-	req.Header.Add(echo.HeaderContentEncoding, GZIPEncoding)
-	req.Header.Add(echo.HeaderContentEncoding, GZIPEncoding)
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
+			req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+			for _, encoding := range tc.encodings {
+				req.Header.Add(echo.HeaderContentEncoding, encoding)
+			}
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
 
-	assert.Equal(t, "test", rec.Body.String())
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "test", rec.Body.String())
+		})
+	}
 }
 
 func TestDecompress_GetBodyReturnsDecompressedBody(t *testing.T) {
