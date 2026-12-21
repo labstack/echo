@@ -119,8 +119,8 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 					// There are different reasons for cases when we have not yet written response to the client and now need to do so.
 					// a) handler response had only response code and no response body (ala 404 or redirects etc). Response code need to be written now.
 					// b) body is shorter than our minimum length threshold and being buffered currently and needs to be written
-					// Responses already encoded by the handler pass through unchanged.
-					if grw.passthrough || (succeeded && grw.passThroughIfEncoded()) {
+					// Responses that must not be compressed pass through unchanged.
+					if grw.passthrough || (succeeded && grw.passThroughIfNeeded()) {
 						w.Reset(io.Discard)
 					} else if !grw.wroteBody && !grw.minLengthExceeded {
 						// Nothing was compressed, so no coding applies to the body that follows.
@@ -168,11 +168,11 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 
 	// Delay writing of the header until we know if we'll actually compress the response
 	w.code = code
-	w.passThroughIfEncoded()
+	w.passThroughIfNeeded()
 }
 
 func (w *gzipResponseWriter) Write(b []byte) (int, error) {
-	if w.passThroughIfEncoded() {
+	if w.passThroughIfNeeded() {
 		return w.ResponseWriter.Write(b)
 	}
 
@@ -204,7 +204,7 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 }
 
 func (w *gzipResponseWriter) Flush() {
-	if w.passThroughIfEncoded() {
+	if w.passThroughIfNeeded() {
 		// echo.Response.Flush commits the status if nothing was written yet.
 		_ = http.NewResponseController(w.ResponseWriter).Flush()
 		return
@@ -233,15 +233,17 @@ func (w *gzipResponseWriter) startCompression() {
 	}
 }
 
-// passThroughIfEncoded switches to the underlying writer before gzip handles the body.
-func (w *gzipResponseWriter) passThroughIfEncoded() bool {
+// passThroughIfNeeded switches to the underlying writer before gzip handles the body.
+func (w *gzipResponseWriter) passThroughIfNeeded() bool {
 	if w.passthrough {
 		return true
 	}
 	if w.wroteBody || w.minLengthExceeded {
 		return false
 	}
-	if !hasContentCoding(w.Header().Values(echo.HeaderContentEncoding)) {
+	// Content-Range counts bytes of the uncompressed representation, so the body of a 206 can't be compressed.
+	partial := w.wroteHeader && w.code == http.StatusPartialContent
+	if !partial && !hasContentCoding(w.Header().Values(echo.HeaderContentEncoding)) {
 		return false
 	}
 	w.passthrough = true
