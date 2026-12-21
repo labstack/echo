@@ -447,6 +447,57 @@ func TestResponse_Flush_CommitsResponse(t *testing.T) {
 	assert.True(t, rec.Flushed)
 }
 
+type failingFlushWriter struct {
+	*httptest.ResponseRecorder
+	flushes int
+}
+
+func (w *failingFlushWriter) FlushError() error {
+	w.flushes++
+	return io.ErrClosedPipe
+}
+
+func TestResponseControllerFlushError(t *testing.T) {
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	res := NewResponse(rec, New().Logger)
+	controller := http.NewResponseController(res)
+	res.Before(func() {
+		res.Flush()
+		assert.Zero(t, rec.flushes)
+		res.Status = http.StatusCreated
+	})
+
+	require.ErrorIs(t, controller.Flush(), io.ErrClosedPipe)
+	assert.True(t, res.Committed)
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, 1, rec.flushes)
+
+	require.ErrorIs(t, controller.Flush(), io.ErrClosedPipe)
+	assert.Equal(t, 2, rec.flushes)
+}
+
+func TestDelayedStatusWriter_FlushError(t *testing.T) {
+	rec := &failingFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	res := NewResponse(rec, New().Logger)
+	w := &delayedStatusWriter{ResponseWriter: res, contentType: "application/json"}
+
+	require.ErrorIs(t, http.NewResponseController(w).Flush(), io.ErrClosedPipe)
+	assert.True(t, w.committed)
+	assert.Equal(t, http.StatusOK, res.Status)
+	assert.Equal(t, "application/json", rec.Result().Header.Get(HeaderContentType))
+	assert.Equal(t, 1, rec.flushes)
+}
+
+func TestResponseControllerFlushUnsupported(t *testing.T) {
+	res := NewResponse(new(testResponseWriter), New().Logger)
+	w := &delayedStatusWriter{ResponseWriter: res, status: http.StatusCreated}
+
+	assert.ErrorIs(t, http.NewResponseController(res).Flush(), http.ErrNotSupported)
+	assert.ErrorIs(t, http.NewResponseController(w).Flush(), http.ErrNotSupported)
+	assert.False(t, res.Committed)
+	assert.False(t, w.committed)
+}
+
 func TestResponse_FlushDuringBefore(t *testing.T) {
 	for _, trigger := range []string{"Flush", "Write", "WriteHeader"} {
 		t.Run(trigger, func(t *testing.T) {
