@@ -242,8 +242,7 @@ func (w *gzipResponseWriter) passThroughIfNeeded() bool {
 		return false
 	}
 	// Content-Range counts bytes of the uncompressed representation, so the body of a 206 can't be compressed.
-	partial := w.wroteHeader && w.code == http.StatusPartialContent
-	if !partial && !hasContentCoding(w.Header().Values(echo.HeaderContentEncoding)) {
+	if w.status() != http.StatusPartialContent && !hasContentCoding(w.Header().Values(echo.HeaderContentEncoding)) {
 		return false
 	}
 	w.passthrough = true
@@ -251,6 +250,18 @@ func (w *gzipResponseWriter) passThroughIfNeeded() bool {
 		w.ResponseWriter.WriteHeader(w.code)
 	}
 	return true
+}
+
+// status returns the status the response will be sent with, or 0 if none was set yet.
+func (w *gzipResponseWriter) status() int {
+	if w.wroteHeader {
+		return w.code
+	}
+	// A handler can also set Response.Status and leave it to the first write to send it.
+	if res, err := echo.UnwrapResponse(w.ResponseWriter); err == nil {
+		return res.Status
+	}
+	return 0
 }
 
 // hasContentCoding reports whether Content-Encoding lists any coding other than identity.

@@ -661,6 +661,30 @@ func TestGzip_DoesNotCompressPartialContent(t *testing.T) {
 	}
 }
 
+func TestGzip_DoesNotCompressPartialContentFromResponseStatus(t *testing.T) {
+	e := echo.New()
+	e.Use(Gzip())
+	e.GET("/file", func(c *echo.Context) error {
+		res, err := echo.UnwrapResponse(c.Response())
+		if err != nil {
+			return err
+		}
+		res.Header().Set("Content-Range", "bytes 0-3/10")
+		res.Status = http.StatusPartialContent
+		_, err = c.Response().Write([]byte("test"))
+		return err
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/file", nil)
+	req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusPartialContent, rec.Code)
+	assert.Empty(t, rec.Header().Get(echo.HeaderContentEncoding))
+	assert.Equal(t, "test", rec.Body.String())
+}
+
 func TestGzipWithMinLength(t *testing.T) {
 	e := echo.New()
 	// Minimal response length
