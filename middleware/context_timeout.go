@@ -57,10 +57,20 @@ func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return next(c)
 			}
 
-			timeoutContext, cancel := context.WithTimeout(c.Request().Context(), config.Timeout)
+			req := c.Request()
+			timeoutContext, cancel := context.WithTimeout(req.Context(), config.Timeout)
 			defer cancel()
 
-			c.SetRequest(c.Request().WithContext(timeoutContext))
+			timed := req.WithContext(timeoutContext)
+			c.SetRequest(timed)
+			defer func() {
+				// Parsing consumes the shared body. Copy the parsed values from
+				// the request that is active now, not from timed: inner
+				// middleware may have replaced it with its own copy.
+				current := c.Request()
+				req.Form, req.PostForm, req.MultipartForm = current.Form, current.PostForm, current.MultipartForm
+				c.SetRequest(req)
+			}()
 
 			if err := next(c); err != nil {
 				return config.ErrorHandler(c, err)
