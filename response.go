@@ -28,9 +28,13 @@ type Response struct {
 	writingHeader bool
 	// flushPending records a Flush requested while the header was being written.
 	flushPending bool
-	Status       int
-	Size         int64
-	Committed    bool
+	// flushingHeader means an enclosing writer will flush after WriteHeader returns.
+	flushingHeader bool
+	// flushFallback tracks the prior Echo response when WrapMiddleware hides it behind a writer without Unwrap.
+	flushFallback *Response
+	Status        int
+	Size          int64
+	Committed     bool
 }
 
 // NewResponse creates a new instance of Response.
@@ -74,13 +78,15 @@ func (r *Response) WriteHeader(code int) {
 	for _, fn := range r.beforeFuncs {
 		fn()
 	}
+	if r.flushPending && !r.flushingHeader {
+		r.flushPending = false
+		err := flushWithHeader(r.ResponseWriter, r.Status, r.flushFallback)
+		r.Committed = true
+		r.checkFlushError(err)
+		return
+	}
 	r.ResponseWriter.WriteHeader(r.Status)
 	r.Committed = true
-	r.writingHeader = false
-	if r.flushPending {
-		r.flushPending = false
-		r.Flush()
-	}
 }
 
 // Write writes the data to the connection as part of an HTTP reply.
@@ -105,33 +111,40 @@ func (r *Response) Write(b []byte) (n int, err error) {
 // run and the final response header has been written.
 // See [http.Flusher](https://golang.org/pkg/net/http/#Flusher)
 func (r *Response) Flush() {
-	if !r.Committed && !supportsFlush(r.ResponseWriter) {
+	r.checkFlushError(r.FlushError())
+}
+
+func (r *Response) checkFlushError(err error) {
+	if errors.Is(err, http.ErrNotSupported) {
 		panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
+	}
+}
+
+// FlushError lets [http.ResponseController] report errors from the wrapped
+// writer. During a Before callback the flush is deferred and returns nil.
+//
+// Wrappers embedding *Response that override Flush should also override
+// FlushError. ResponseController prefers FlushError, including promoted methods.
+func (r *Response) FlushError() error {
+	if !r.Committed && !supportsFlush(r.ResponseWriter) {
+		return http.ErrNotSupported
 	}
 	if r.writingHeader {
 		// Calling WriteHeader again here would re-enter the Before callbacks.
 		r.flushPending = true
-		return
+		return nil
 	}
 	if !r.Committed {
-		// Flushing sends the headers, so commit them the same way Write does.
 		if r.Status == 0 {
 			r.Status = http.StatusOK
 		}
-		// WriteHeader flushes once the header is written, which also covers
-		// any Flush requested by a Before callback.
-		r.flushPending = true
-		r.WriteHeader(r.Status)
-		if !r.flushPending {
-			return
+		if !isInformationalStatus(r.Status) {
+			return flushWithHeader(r, r.Status, nil)
 		}
-		// The header was not committed (informational status), so flush here.
-		r.flushPending = false
+		r.WriteHeader(r.Status)
 	}
-	err := http.NewResponseController(r.ResponseWriter).Flush()
-	if err != nil && errors.Is(err, http.ErrNotSupported) {
-		panic(fmt.Errorf("echo: response writer %T does not support flushing (http.Flusher interface)", r.ResponseWriter))
-	}
+	r.flushPending = false
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Hijack implements the http.Hijacker interface to allow an HTTP handler to
@@ -164,6 +177,8 @@ func (r *Response) reset(w http.ResponseWriter) {
 	r.Committed = false
 	r.writingHeader = false
 	r.flushPending = false
+	r.flushingHeader = false
+	r.flushFallback = nil
 }
 
 // UnwrapResponse unwraps given ResponseWriter to return contexts original Echo Response. rw has to implement
@@ -186,6 +201,49 @@ func UnwrapResponse(rw http.ResponseWriter) (*Response, error) {
 // 101 Switching Protocols is final.
 func isInformationalStatus(code int) bool {
 	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
+}
+
+// flushWithHeader keeps middleware in charge of both WriteHeader and Flush.
+// Defer any Before flush until we know whether the wrapper forwarded its flush.
+func flushWithHeader(rw http.ResponseWriter, status int, fallback *Response) error {
+	pending := make([]*Response, 0, 2)
+	defer func() {
+		for _, r := range pending {
+			r.flushingHeader = false
+			r.flushPending = false
+		}
+	}()
+	for w := rw; ; {
+		r, err := UnwrapResponse(w)
+		if err != nil {
+			// Context and WrapMiddleware can still identify the response
+			// passed to middleware that forwards calls without Unwrap.
+			r, fallback = fallback, nil
+		}
+		if r == nil || r.flushingHeader {
+			break
+		}
+		pending = append(pending, r)
+		r.flushingHeader = true
+		if r.flushFallback != nil {
+			fallback = r.flushFallback
+		}
+		w = r.ResponseWriter
+	}
+	rw.WriteHeader(status)
+	err := http.NewResponseController(rw).Flush()
+	// A wrapper may handle Flush locally. In that case an inner Before
+	// callback still needs its own flush. A forwarded flush clears the flag.
+	for _, r := range pending {
+		if r.flushPending {
+			if flushErr := r.FlushError(); err == nil {
+				err = flushErr
+			} else if flushErr != nil {
+				err = errors.Join(err, flushErr)
+			}
+		}
+	}
+	return err
 }
 
 // supportsFlush reports whether http.ResponseController can flush rw. It uses
@@ -214,6 +272,7 @@ func supportsFlush(rw http.ResponseWriter) bool {
 // Leave it empty when the caller already set the header, as JSON does.
 type delayedStatusWriter struct {
 	http.ResponseWriter
+	original    *Response
 	committed   bool
 	status      int
 	contentType string
@@ -258,19 +317,25 @@ func (w *delayedStatusWriter) Write(data []byte) (int, error) {
 }
 
 func (w *delayedStatusWriter) Flush() {
-	if !w.committed && supportsFlush(w.ResponseWriter) {
+	if err := w.FlushError(); errors.Is(err, http.ErrNotSupported) {
+		panic(errors.New("response writer flushing is not supported"))
+	}
+}
+
+func (w *delayedStatusWriter) FlushError() error {
+	if !w.committed {
+		if !supportsFlush(w.ResponseWriter) {
+			return http.ErrNotSupported
+		}
 		// Flushing sends the headers, so send the delayed status and content type first.
 		w.ensureContentType()
 		w.committed = true
 		if w.status == 0 {
 			w.status = http.StatusOK
 		}
-		w.ResponseWriter.WriteHeader(w.status)
+		return flushWithHeader(w.ResponseWriter, w.status, w.original)
 	}
-	err := http.NewResponseController(w.ResponseWriter).Flush()
-	if err != nil && errors.Is(err, http.ErrNotSupported) {
-		panic(errors.New("response writer flushing is not supported"))
-	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *delayedStatusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

@@ -762,10 +762,10 @@ func (c *Context) json(code int, i any, indent string) error {
 	// the active writer with JSONP before calling JSON again.
 	inUse := c.dswInUse
 	if inUse {
-		dsw = &delayedStatusWriter{ResponseWriter: resp, status: code}
+		dsw = &delayedStatusWriter{ResponseWriter: resp, original: c.orgResponse, status: code}
 	} else {
 		c.dswInUse = true
-		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
+		c.dsw = delayedStatusWriter{ResponseWriter: resp, original: c.orgResponse, status: code}
 		dsw = &c.dsw
 	}
 	serialized := false
@@ -844,7 +844,7 @@ func (c *Context) xml(code int, i any, indent string) error {
 	resp := c.Response()
 	// Keep the writer local to this call so nested XML calls leave it intact.
 	out := &xmlDeclarationWriter{
-		delayedStatusWriter: delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8},
+		delayedStatusWriter: delayedStatusWriter{ResponseWriter: resp, original: c.orgResponse, status: code, contentType: MIMEApplicationXMLCharsetUTF8},
 	}
 	c.SetResponse(out)
 	defer c.SetResponse(resp)
@@ -930,7 +930,7 @@ func (c *Context) Stream(code int, contentType string, r io.Reader) error {
 	previousContentType, hasContentType := header[HeaderContentType]
 	c.writeContentType(contentType)
 
-	writer := delayedStatusWriter{ResponseWriter: c.response, status: code}
+	writer := delayedStatusWriter{ResponseWriter: c.response, original: c.orgResponse, status: code}
 	// Restore the header for the error handler if the stream fails before writing.
 	defer func() {
 		if writer.committed {

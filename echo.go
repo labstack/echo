@@ -940,11 +940,17 @@ func WrapMiddleware(m func(http.Handler) http.Handler) MiddlewareFunc {
 				req.SetPathValue(p.Name, p.Value)
 			}
 
+			previous := c.Response()
 			m(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.SetRequest(r)
-				c.SetResponse(NewResponse(w, c.echo.Logger))
+				res := NewResponse(w, c.echo.Logger)
+				res.flushFallback, _ = previous.(*Response)
+				if res.flushFallback == nil {
+					res.flushFallback = c.orgResponse
+				}
+				c.SetResponse(res)
 				err = next(c)
-			})).ServeHTTP(c.Response(), req)
+			})).ServeHTTP(previous, req)
 			return
 		}
 	}
