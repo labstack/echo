@@ -670,6 +670,68 @@ func TestGzipWithResponseWithoutBody(t *testing.T) {
 	assert.Equal(t, "", rec.Header().Get(echo.HeaderContentEncoding))
 }
 
+// Gzip delays the header of a response without a body, the logger must still see its status.
+func TestGzip_RequestLoggerSeesDelayedStatus(t *testing.T) {
+	testCases := []struct {
+		name    string
+		handler echo.HandlerFunc
+		expect  int
+	}{
+		{
+			name: "redirect",
+			handler: func(c *echo.Context) error {
+				return c.Redirect(http.StatusFound, "/new")
+			},
+			expect: http.StatusFound,
+		},
+		{
+			name: "no content",
+			handler: func(c *echo.Context) error {
+				return c.NoContent(http.StatusNoContent)
+			},
+			expect: http.StatusNoContent,
+		},
+		{
+			name: "error status without body",
+			handler: func(c *echo.Context) error {
+				return c.NoContent(http.StatusNotFound)
+			},
+			expect: http.StatusNotFound,
+		},
+		{
+			name: "body shorter than MinLength",
+			handler: func(c *echo.Context) error {
+				return c.String(http.StatusCreated, "ok")
+			},
+			expect: http.StatusCreated,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := 0
+			e := echo.New()
+			e.Use(GzipWithConfig(GzipConfig{MinLength: 10}))
+			e.Use(RequestLoggerWithConfig(RequestLoggerConfig{
+				LogStatus: true,
+				LogValuesFunc: func(c *echo.Context, v RequestLoggerValues) error {
+					logged = v.Status
+					return nil
+				},
+			}))
+			e.GET("/", tc.handler)
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.expect, rec.Code)
+			assert.Equal(t, tc.expect, logged)
+		})
+	}
+}
+
 func TestGzipWithMinLengthChunked(t *testing.T) {
 	e := echo.New()
 
