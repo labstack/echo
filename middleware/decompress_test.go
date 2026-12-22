@@ -653,6 +653,8 @@ func TestDecompress_MultipleContentEncodings(t *testing.T) {
 		{name: "repeated lines", encodings: []string{"gzip", "gzip"}, layers: 2, instances: 2},
 		{name: "comma-separated", encodings: []string{"gzip", "gzip, x-gzip"}, layers: 3, instances: 3},
 		{name: "gzip applied last", encodings: []string{"gzip", "br", "gzip"}, layers: 1, instances: 2, expect: []string{"gzip,br"}},
+		{name: "empty line after gzip", encodings: []string{"gzip", ""}, layers: 1, instances: 1},
+		{name: "empty elements", encodings: []string{"", "br, , gzip, ,"}, layers: 1, instances: 1, expect: []string{"br"}},
 		{name: "gzip not applied last", encodings: []string{"gzip, br"}, layers: 0, instances: 1, expect: []string{"gzip, br"}},
 	}
 	for _, tc := range testCases {

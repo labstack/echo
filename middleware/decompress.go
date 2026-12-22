@@ -169,13 +169,16 @@ func (config DecompressConfig) replayDecompressed(getBody func() (io.ReadCloser,
 }
 
 // cutLastContentEncoding splits off the last content coding. Codings are listed in the order they were applied
-// (RFC 9110, section 8.4), so the last one has to be decoded first. Several header lines form one list.
+// (RFC 9110, section 8.4), so the last one has to be decoded first. Several header lines form one list, in which empty
+// elements are ignored.
 func cutLastContentEncoding(values []string) (remaining, last string) {
-	list := strings.Join(values, ",")
-	if i := strings.LastIndexByte(list, ','); i >= 0 {
-		remaining, list = strings.TrimSpace(list[:i]), list[i+1:]
+	const separators = ", \t"
+	list := strings.TrimRight(strings.Join(values, ","), separators)
+	i := strings.LastIndexByte(list, ',')
+	if i < 0 {
+		return "", strings.TrimSpace(list)
 	}
-	return remaining, strings.TrimSpace(list)
+	return strings.Trim(list[:i], separators), strings.TrimSpace(list[i+1:])
 }
 
 // isGzipContentEncoding reports whether Content-Encoding is gzip.
