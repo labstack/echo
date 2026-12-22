@@ -786,15 +786,21 @@ func (c *Context) json(code int, i any, indent string) error {
 
 	err := c.echo.JSONSerializer.Serialize(c, i, indent)
 	serialized = err == nil
+	// A serializer may omit the body, for example for a 204 response.
+	if serialized && !dsw.committed && code != 0 {
+		dsw.WriteHeader(code)
+	}
 	return err
 }
 
 // JSON sends a JSON response with status code.
+// If the serializer succeeds without writing, JSON still sends the requested status.
 func (c *Context) JSON(code int, i any) (err error) {
 	return c.json(code, i, "")
 }
 
 // JSONPretty sends a pretty-print JSON with status code.
+// It handles empty responses like [Context.JSON].
 func (c *Context) JSONPretty(code int, i any, indent string) (err error) {
 	return c.json(code, i, indent)
 }
