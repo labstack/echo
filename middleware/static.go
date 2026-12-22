@@ -81,6 +81,8 @@ type StaticConfig struct {
 
 	// DirectoryListTemplate is template to list directory contents
 	// Optional. Default to `directoryListHTMLTemplate` constant below.
+	// Links in the listing are relative. A custom template should have `{{ with .Base }}<base href="{{ . }}">{{ end }}` in
+	// its head, so that they also work when the directory is requested without a trailing slash.
 	DirectoryListTemplate string
 }
 
@@ -89,6 +91,7 @@ const directoryListHTMLTemplate = `
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  {{ with .Base }}<base href="{{ . }}">{{ end }}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="ie=edge">
   <title>{{ .Name }}</title>
@@ -322,7 +325,14 @@ func (config StaticConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				index, err := currentFS.Open(path.Join(filePath, config.Index))
 				if err != nil {
 					if config.Browse {
-						return listDir(dirListTemplate, filePath, currentFS, c.Response())
+						// The links in the listing are relative. Without a trailing slash in the URL they would resolve
+						// against the parent directory, so give the listing the directory as its base URL. This is not a
+						// redirect, which would loop with RemoveTrailingSlash.
+						var base string
+						if uri := req.URL.EscapedPath(); !strings.HasSuffix(uri, "/") {
+							base = sanitizeURI(uri + "/")
+						}
+						return listDir(dirListTemplate, filePath, base, currentFS, c.Response())
 					}
 
 					return next(c)
@@ -352,7 +362,7 @@ func serveFile(c *echo.Context, file fs.File, info os.FileInfo) error {
 	return nil
 }
 
-func listDir(t *template.Template, pathInFs string, filesystem fs.FS, res http.ResponseWriter) error {
+func listDir(t *template.Template, pathInFs, base string, filesystem fs.FS, res http.ResponseWriter) error {
 	files, err := fs.ReadDir(filesystem, pathInFs)
 	if err != nil {
 		return fmt.Errorf("static middleware failed to read directory for listing: %w", err)
@@ -362,9 +372,11 @@ func listDir(t *template.Template, pathInFs string, filesystem fs.FS, res http.R
 	res.Header().Set(echo.HeaderContentType, echo.MIMETextHTMLCharsetUTF8)
 	data := struct {
 		Name  string
+		Base  string // set when the request URL has no trailing slash
 		Files []any
 	}{
 		Name: pathInFs,
+		Base: base,
 	}
 
 	for _, f := range files {

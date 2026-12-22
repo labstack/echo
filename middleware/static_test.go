@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -668,6 +669,72 @@ func TestStatic_DirectoryBrowsing(t *testing.T) {
 			for _, notContains := range tc.expectNotContains {
 				assert.NotContains(t, responseBody, notContains, "body should NOT contain: "+notContains)
 			}
+		})
+	}
+}
+
+func TestStatic_DirectoryBrowsingLinksWithoutTrailingSlash(t *testing.T) {
+	var testCases = []struct {
+		name          string
+		givenPre      echo.MiddlewareFunc
+		whenURL       string
+		expectFileURL string
+	}{
+		{name: "no trailing slash", whenURL: "/docs", expectFileURL: "/docs/a.txt"},
+		{name: "trailing slash", whenURL: "/docs/", expectFileURL: "/docs/a.txt"},
+		{name: "nested directory", whenURL: "/docs/sub", expectFileURL: "/docs/sub/b.txt"},
+		{name: "query string", whenURL: "/docs?v=1", expectFileURL: "/docs/a.txt"},
+		{name: "escaped path", whenURL: "/my%20docs", expectFileURL: "/my%20docs/c.txt"},
+		{name: "root", whenURL: "/", expectFileURL: "/top.txt"},
+		{
+			name:          "slash removed before routing",
+			givenPre:      RemoveTrailingSlash(),
+			whenURL:       "/docs/",
+			expectFileURL: "/docs/a.txt",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			if tc.givenPre != nil {
+				e.Pre(tc.givenPre)
+			}
+			e.Use(StaticWithConfig(StaticConfig{
+				Filesystem: fstest.MapFS{
+					"top.txt":        {Data: []byte("top")},
+					"docs/a.txt":     {Data: []byte("a")},
+					"docs/sub/b.txt": {Data: []byte("b")},
+					"my docs/c.txt":  {Data: []byte("c")},
+				},
+				Browse:               true,
+				EnablePathUnescaping: true,
+			}))
+
+			// The client URL is parsed separately, as Pre middleware modifies the request it is given.
+			pageURL, err := url.Parse(tc.whenURL)
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.whenURL, nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			body := rec.Body.String()
+
+			// Resolve the first file link like a browser does, honouring the <base> element.
+			if _, rest, found := strings.Cut(body, `<base href="`); found {
+				base, _, _ := strings.Cut(rest, `"`)
+				pageURL, err = pageURL.Parse(base)
+				require.NoError(t, err)
+			}
+			_, rest, found := strings.Cut(body, `class="file" href="`)
+			require.True(t, found)
+			href, _, found := strings.Cut(rest, `"`)
+			require.True(t, found)
+			fileURL, err := pageURL.Parse(href)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectFileURL, fileURL.EscapedPath())
+
+			rec = httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fileURL.String(), nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
 		})
 	}
 }
