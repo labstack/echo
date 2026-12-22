@@ -59,6 +59,39 @@ func TestContextJSONSerializerPanic(t *testing.T) {
 	})
 }
 
+func TestEmptyInnerJSONLeavesStatusToOuterSerializer(t *testing.T) {
+	for _, outer := range []string{"JSON", "JSONP"} {
+		t.Run(outer, func(t *testing.T) {
+			e := New()
+			var nested bool
+			e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+				if nested {
+					return nil
+				}
+				nested = true
+				if err := c.JSONPretty(http.StatusAccepted, nil, "  "); err != nil {
+					return err
+				}
+				return errors.New("outer serialization failed")
+			}}
+			e.HTTPErrorHandler = func(c *Context, err error) {
+				assert.EqualError(t, err, "outer serialization failed")
+				assert.NoError(t, c.String(http.StatusInternalServerError, "serialization failed"))
+			}
+			e.GET("/", func(c *Context) error {
+				if outer == "JSONP" {
+					return c.JSONP(http.StatusCreated, "callback", nil)
+				}
+				return c.JSON(http.StatusCreated, nil)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			assert.Equal(t, http.StatusInternalServerError, rec.Code)
+			assert.Equal(t, "serialization failed", rec.Body.String())
+		})
+	}
+}
+
 func TestContextJSONRestoresContentTypeOnSerializationError(t *testing.T) {
 	t.Run("deletes unset content-type so error handler sets its own", func(t *testing.T) {
 		e := New()
@@ -128,18 +161,34 @@ func TestContextJSONRestoresContentTypeOnSerializationError(t *testing.T) {
 		assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
 	})
 
-	t.Run("keeps content-type when serializer succeeds without writing", func(t *testing.T) {
+	t.Run("commits status and content-type when serializer succeeds without writing", func(t *testing.T) {
+		e := New()
+		e.JSONSerializer = jsonpTestSerializer{serialize: func(*Context) error { return nil }}
+		e.GET("/", func(c *Context) error { return c.JSON(http.StatusNoContent, nil) })
+		e.GET("/pretty", func(c *Context) error { return c.JSONPretty(http.StatusAccepted, nil, "  ") })
+
+		for path, status := range map[string]int{"/": http.StatusNoContent, "/pretty": http.StatusAccepted} {
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+			assert.Equal(t, status, rec.Code, path)
+			assert.Equal(t, MIMEApplicationJSON, rec.Result().Header.Get(HeaderContentType))
+			assert.Empty(t, rec.Body.String())
+		}
+	})
+
+	t.Run("preserves a status written by the serializer", func(t *testing.T) {
 		e := New()
 		e.JSONSerializer = jsonpTestSerializer{serialize: func(c *Context) error {
+			c.Response().WriteHeader(http.StatusAccepted)
 			return nil
 		}}
 
 		rec := httptest.NewRecorder()
 		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
 
-		err := c.JSON(http.StatusOK, nil)
-		require.NoError(t, err)
-		assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+		require.NoError(t, c.JSON(http.StatusCreated, nil))
+		assert.Equal(t, http.StatusAccepted, rec.Code)
 	})
 
 	t.Run("restores content-type on JSONPretty serialization error", func(t *testing.T) {

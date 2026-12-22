@@ -81,8 +81,9 @@ type Context struct {
 	// It lives on the pooled Context; &c.dsw is a stable, allocation-free pointer. Only json() may point
 	// the response at &c.dsw, and only via the nested-call guard there — aliasing it to itself (wrapping
 	// &c.dsw around &c.dsw) would make the response writer reference itself.
-	dsw      delayedStatusWriter
-	dswInUse bool
+	dsw        delayedStatusWriter
+	dswInUse   bool
+	jsonpInUse bool
 
 	store  map[string]any
 	echo   *Echo
@@ -153,6 +154,7 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
 	c.dswInUse = false
+	c.jsonpInUse = false
 	c.path = ""
 	c.clearPathValues()
 }
@@ -658,8 +660,11 @@ func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
 		ResponseWriter: resp, code: code, callback: callback,
 		contentType: header.Get(HeaderContentType),
 	}
+	wasInJSONP := c.jsonpInUse
+	c.jsonpInUse = true
 	c.SetResponse(w)
 	defer func() {
+		c.jsonpInUse = wasInJSONP
 		c.SetResponse(resp)
 		if !w.started {
 			if contentType == "" {
@@ -786,15 +791,22 @@ func (c *Context) json(code int, i any, indent string) error {
 
 	err := c.echo.JSONSerializer.Serialize(c, i, indent)
 	serialized = err == nil
+	// Only the outermost serializer can commit an empty response. An enclosing
+	// JSON or JSONP serializer may still fail before writing.
+	if serialized && !dsw.committed && !inUse && !c.jsonpInUse && code != 0 {
+		dsw.WriteHeader(code)
+	}
 	return err
 }
 
 // JSON sends a JSON response with status code.
+// If the outermost serializer succeeds without writing, JSON still sends the requested status.
 func (c *Context) JSON(code int, i any) (err error) {
 	return c.json(code, i, "")
 }
 
 // JSONPretty sends a pretty-print JSON with status code.
+// It handles empty responses like [Context.JSON].
 func (c *Context) JSONPretty(code int, i any, indent string) (err error) {
 	return c.json(code, i, indent)
 }
