@@ -175,6 +175,10 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	if w.passThroughIfEncoded() {
 		return w.ResponseWriter.Write(b)
 	}
+	// An empty write to a 204 or 304 is not an error, but starting gzip would write its header as a body.
+	if len(b) == 0 && (w.code == http.StatusNoContent || w.code == http.StatusNotModified) {
+		return 0, nil
+	}
 
 	if w.Header().Get(echo.HeaderContentType) == "" {
 		w.Header().Set(echo.HeaderContentType, http.DetectContentType(b))
