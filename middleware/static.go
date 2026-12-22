@@ -298,10 +298,7 @@ func (config StaticConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 					return nil
 				}
 
-				var he echo.HTTPStatusCoder
-				if (c.Path() != "" && c.RouteInfo().Method != echo.RouteNotFound) ||
-					!errors.As(err, &he) ||
-					!config.HTML5 || he.StatusCode() != http.StatusNotFound {
+				if !config.HTML5 || !isRouterNotFound(c, err) {
 					return err
 				}
 				// In HTML5 mode, serve index for a router-level 404.
@@ -325,7 +322,14 @@ func (config StaticConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						return listDir(dirListTemplate, filePath, currentFS, c.Response())
 					}
 
-					return next(c)
+					// A directory without an index is not a file, so in HTML5 mode it can be a client side route.
+					if err = next(c); !config.HTML5 || !isRouterNotFound(c, err) {
+						return err
+					}
+					index, err = currentFS.Open(config.Index)
+					if err != nil {
+						return err
+					}
 				}
 
 				defer index.Close()
@@ -341,6 +345,15 @@ func (config StaticConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			return serveFile(c, file, info)
 		}
 	}, nil
+}
+
+// isRouterNotFound reports whether err is a 404 that did not come from a matched route handler.
+func isRouterNotFound(c *echo.Context, err error) bool {
+	if c.Path() != "" && c.RouteInfo().Method != echo.RouteNotFound {
+		return false
+	}
+	var he echo.HTTPStatusCoder
+	return errors.As(err, &he) && he.StatusCode() == http.StatusNotFound
 }
 
 func serveFile(c *echo.Context, file fs.File, info os.FileInfo) error {

@@ -885,3 +885,26 @@ func TestHasDotOrEmptySegment(t *testing.T) {
 		})
 	}
 }
+
+func TestStaticHTML5DirectoryWithoutIndex(t *testing.T) {
+	e := echo.New()
+	e.Use(StaticWithConfig(StaticConfig{
+		Root:  ".",
+		HTML5: true,
+		Filesystem: fstest.MapFS{
+			"index.html":   {Data: []byte("root index")},
+			"images/a.png": {Data: []byte("png")},
+		},
+	}))
+	e.GET("/images", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "handler")
+	})
+
+	for path, want := range map[string]string{"/images/": "root index", "/images": "handler"} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+		assert.Equal(t, want, rec.Body.String(), path)
+	}
+}
