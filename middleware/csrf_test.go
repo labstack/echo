@@ -941,3 +941,8 @@ func TestCSRFConfig_checkSecFetchSiteRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestCSRFWithConfig_RejectsNegativeCookieMaxAge(t *testing.T) {
+	_, err := CSRFConfig{CookieMaxAge: -1}.ToMiddleware()
+	assert.EqualError(t, err, "echo csrf middleware cookie max age must not be negative")
+}

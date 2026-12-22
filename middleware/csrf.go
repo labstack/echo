@@ -129,6 +129,9 @@ func CSRFWithConfig(config CSRFConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts CSRFConfig to middleware or returns an error for invalid configuration
 func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+	if config.CookieMaxAge < 0 {
+		return nil, errors.New("echo csrf middleware cookie max age must not be negative")
+	}
 	// Defaults
 	if config.Skipper == nil {
 		config.Skipper = DefaultCSRFConfig.Skipper
