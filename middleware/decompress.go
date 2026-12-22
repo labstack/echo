@@ -87,7 +87,8 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return next(c)
 			}
 
-			if !isGzipContentEncoding(c.Request().Header.Get(echo.HeaderContentEncoding)) {
+			remaining, encoding := cutLastContentEncoding(c.Request().Header.Values(echo.HeaderContentEncoding))
+			if !isGzipContentEncoding(encoding) {
 				return next(c)
 			}
 
@@ -114,22 +115,70 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			// only Close gzip reader if it was set to a proper gzip source otherwise it will panic on close.
 			defer gr.Close()
 
-			// Apply decompression size limit to prevent zip bombs
-			if config.MaxDecompressedSize > 0 {
-				c.Request().Body = &limitedGzipReader{
-					Reader:    gr,
-					remaining: config.MaxDecompressedSize,
-					limit:     config.MaxDecompressedSize,
+			req := c.Request()
+			req.Body = config.limitDecompressed(gr)
+			if getBody := req.GetBody; getBody != nil {
+				// A replayed body has to match the headers changed below as well.
+				req.GetBody = func() (io.ReadCloser, error) {
+					return config.replayDecompressed(getBody)
 				}
-			} else {
-				// -1 means explicitly unlimited (not recommended)
-				c.Request().Body = gr
 			}
-			c.Request().ContentLength = -1
+			// The headers describe the compressed body. Without removing them the next reader of the request, for example
+			// the upstream of the Proxy middleware, would try to decompress the body again.
+			if remaining != "" {
+				req.Header.Set(echo.HeaderContentEncoding, remaining)
+			} else {
+				req.Header.Del(echo.HeaderContentEncoding)
+			}
+			req.Header.Del(echo.HeaderContentLength)
+			req.ContentLength = -1
 
 			return next(c)
 		}
 	}, nil
+}
+
+// limitDecompressed applies the decompression size limit to prevent zip bombs.
+func (config DecompressConfig) limitDecompressed(gr *gzip.Reader) io.ReadCloser {
+	if config.MaxDecompressedSize > 0 {
+		return &limitedGzipReader{
+			Reader:    gr,
+			remaining: config.MaxDecompressedSize,
+			limit:     config.MaxDecompressedSize,
+		}
+	}
+	// -1 means explicitly unlimited (not recommended)
+	return gr
+}
+
+// replayDecompressed decompresses a new copy of the compressed body returned by getBody.
+func (config DecompressConfig) replayDecompressed(getBody func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+	compressed, err := getBody()
+	if err != nil {
+		return nil, err
+	}
+	gr, err := gzip.NewReader(compressed)
+	if err != nil {
+		_ = compressed.Close()
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{config.limitDecompressed(gr), compressed}, nil
+}
+
+// cutLastContentEncoding splits off the last content coding. Codings are listed in the order they were applied
+// (RFC 9110, section 8.4), so the last one has to be decoded first. Several header lines form one list, in which empty
+// elements are ignored.
+func cutLastContentEncoding(values []string) (remaining, last string) {
+	const separators = ", \t"
+	list := strings.TrimRight(strings.Join(values, ","), separators)
+	i := strings.LastIndexByte(list, ',')
+	if i < 0 {
+		return "", strings.TrimSpace(list)
+	}
+	return strings.Trim(list[:i], separators), strings.TrimSpace(list[i+1:])
 }
 
 // isGzipContentEncoding reports whether Content-Encoding is gzip.
