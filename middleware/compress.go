@@ -168,6 +168,10 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 
 	// Delay writing of the header until we know if we'll actually compress the response
 	w.code = code
+	if res, err := echo.UnwrapResponse(w.ResponseWriter); err == nil && !res.Committed {
+		// Middleware that runs before Gzip returns, such as RequestLogger, reads the status from echo.Response.
+		res.Status = code
+	}
 	w.passThroughIfEncoded()
 }
 
