@@ -1116,9 +1116,12 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 			goto Param
 		} else if nk == anyKind {
 			goto Any
-		} else if hasPendingInlineVerbSplit(currentNode, path, searchIndex, paramIndex, pathValues) {
-			// A wildcard ends the search, except below a param value that ended at an inline verb split: keep
-			// backtracking, so the other routes below that split and then the next split are still tried.
+		} else if previousBestMatchNode.methods.notFoundHandler == nil ||
+			hasPendingInlineVerbSplit(currentNode, path, searchIndex, paramIndex, pathValues) {
+			// The wildcard has no handler for the method: keep backtracking, so less specific routes are still tried.
+			// When the best match has a RouteNotFound handler, that handler answers and the search ends, except below a
+			// param value that ended at an inline verb split: the other routes below that split and then the next split
+			// are still tried.
 			nk, ok = backtrackToNextNodeKind(anyKind)
 			goto Backtracked
 		} else {

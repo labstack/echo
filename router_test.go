@@ -1841,6 +1841,76 @@ func TestRouterMatchAnyMultiLevelWithPost(t *testing.T) {
 	}
 }
 
+// A wildcard that has no handler for the request method must not hide the less specific routes above it.
+func TestRouterMatchAnyFallsBackFromWildcardOfOtherMethod(t *testing.T) {
+	e := New()
+
+	e.GET("/*", handlerFunc)
+	e.POST("/api/upload/*", handlerFunc)
+	e.GET("/users/:id/*", handlerFunc)
+	e.POST("/users/:id/files/*", handlerFunc)
+	e.RouteNotFound("/files/*", handlerFunc)
+	e.RouteNotFound("/files/:id/info", handlerFunc)
+	e.POST("/files/:id/info", handlerFunc)
+	e.POST("/files/:id/*", handlerFunc)
+
+	var testCases = []struct {
+		whenMethod  string
+		whenURL     string
+		expectRoute string
+		expectError error
+		expectAllow any
+		expectParam map[string]string
+	}{
+		{
+			whenMethod:  http.MethodGet,
+			whenURL:     "/api/upload/photo.png",
+			expectRoute: "/*",
+			expectParam: map[string]string{"*": "api/upload/photo.png"},
+		},
+		{
+			whenMethod:  http.MethodPost,
+			whenURL:     "/api/upload/photo.png",
+			expectRoute: "/api/upload/*",
+			expectParam: map[string]string{"*": "photo.png"},
+		},
+		{
+			whenMethod:  http.MethodGet,
+			whenURL:     "/users/1/files/photo.png",
+			expectRoute: "/users/:id/*",
+			expectParam: map[string]string{"id": "1", "*": "files/photo.png"},
+		},
+		{ // RouteNotFound of the matched path answers with its params, not the less specific RouteNotFound
+			whenMethod:  http.MethodPut,
+			whenURL:     "/files/1/info",
+			expectRoute: "/files/:id/info",
+			expectParam: map[string]string{"id": "1"},
+		},
+		{ // no route handles the method, so the most specific wildcard still answers with 405
+			whenMethod:  http.MethodPut,
+			whenURL:     "/api/upload/photo.png",
+			expectRoute: "/api/upload/*",
+			expectError: ErrMethodNotAllowed,
+			expectAllow: "OPTIONS, POST",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.whenMethod+" "+tc.whenURL, func(t *testing.T) {
+			req := httptest.NewRequest(tc.whenMethod, tc.whenURL, nil)
+			c := e.NewContext(req, httptest.NewRecorder())
+
+			err := e.router.Route(c)(c)
+
+			assert.Equal(t, tc.expectError, err)
+			assert.Equal(t, tc.expectRoute, c.Path())
+			assert.Equal(t, tc.expectAllow, c.Get(ContextKeyHeaderAllow))
+			for param, expectedValue := range tc.expectParam {
+				assert.Equal(t, expectedValue, c.pathValues.GetOr(param, ""))
+			}
+		})
+	}
+}
+
 func TestRouterMicroParam(t *testing.T) {
 	e := New()
 	e.GET("/:a/:b/:c", handlerFunc)
