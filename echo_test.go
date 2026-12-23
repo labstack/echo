@@ -383,10 +383,12 @@ func TestEcho_StaticDirectoryRedirect_escapedPath(t *testing.T) {
 		"plain/index.html": {Data: []byte("plain")},
 	}
 	var testCases = []struct {
-		name         string
-		whenURL      string
-		expectStatus int
-		expectLoc    string
+		name                  string
+		whenURL               string
+		enablePathUnescaping  bool
+		expectStatus          int
+		expectLoc             string
+		expectBody            string
 	}{
 		{
 			name:         "hash in directory name",
@@ -406,11 +408,18 @@ func TestEcho_StaticDirectoryRedirect_escapedPath(t *testing.T) {
 			expectStatus: http.StatusMovedPermanently,
 			expectLoc:    "/plain/",
 		},
+		{
+			name:                 "encoded trailing slash serves directory index",
+			whenURL:              "/plain%2F",
+			enablePathUnescaping: true,
+			expectStatus:         http.StatusOK,
+			expectBody:           "plain",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := New()
+			e := NewWithConfig(Config{EnablePathUnescapingStaticFiles: tc.enablePathUnescaping})
 			e.StaticFS("/", fsys)
 
 			req := httptest.NewRequest(http.MethodGet, tc.whenURL, nil)
@@ -419,6 +428,9 @@ func TestEcho_StaticDirectoryRedirect_escapedPath(t *testing.T) {
 
 			assert.Equal(t, tc.expectStatus, rec.Code)
 			assert.Equal(t, tc.expectLoc, rec.Header().Get(HeaderLocation))
+			if tc.expectBody != "" {
+				assert.Equal(t, tc.expectBody, rec.Body.String())
+			}
 		})
 	}
 }
