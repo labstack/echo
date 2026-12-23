@@ -376,6 +376,65 @@ func TestEcho_StaticFS(t *testing.T) {
 	}
 }
 
+func TestEcho_StaticDirectoryRedirect_escapedPath(t *testing.T) {
+	fsys := fstest.MapFS{
+		"c#/index.html":    {Data: []byte("C# tutorial")},
+		"50%/index.html":   {Data: []byte("percent")},
+		"plain/index.html": {Data: []byte("plain")},
+	}
+	var testCases = []struct {
+		name                  string
+		whenURL               string
+		enablePathUnescaping  bool
+		expectStatus          int
+		expectLoc             string
+		expectBody            string
+	}{
+		{
+			name:         "hash in directory name",
+			whenURL:      "/c%23",
+			expectStatus: http.StatusMovedPermanently,
+			expectLoc:    "/c%23/",
+		},
+		{
+			name:         "percent in directory name",
+			whenURL:      "/50%25",
+			expectStatus: http.StatusMovedPermanently,
+			expectLoc:    "/50%25/",
+		},
+		{
+			name:         "plain directory name",
+			whenURL:      "/plain",
+			expectStatus: http.StatusMovedPermanently,
+			expectLoc:    "/plain/",
+		},
+		{
+			name:                 "encoded trailing slash serves directory index",
+			whenURL:              "/plain%2F",
+			enablePathUnescaping: true,
+			expectStatus:         http.StatusOK,
+			expectBody:           "plain",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewWithConfig(Config{EnablePathUnescapingStaticFiles: tc.enablePathUnescaping})
+			e.StaticFS("/", fsys)
+
+			req := httptest.NewRequest(http.MethodGet, tc.whenURL, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.expectStatus, rec.Code)
+			assert.Equal(t, tc.expectLoc, rec.Header().Get(HeaderLocation))
+			if tc.expectBody != "" {
+				assert.Equal(t, tc.expectBody, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestStaticDirectoryHandlerAndRouterInconsistentEscaping(t *testing.T) {
 	var testCases = []struct {
 		name                                 string

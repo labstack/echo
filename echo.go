@@ -732,8 +732,11 @@ func StaticDirectoryHandler(fileSystem fs.FS, disablePathUnescaping bool) Handle
 		}
 
 		// If the request is for a directory and does not end with "/" redirect to path which ends with "/"
-		p = c.Request().URL.Path
-		if fi.IsDir() && len(p) > 0 && p[len(p)-1] != '/' {
+		// Check the decoded path for the trailing slash so an encoded slash (e.g. %2F) still serves the
+		// directory index. Keep the URL escaping in the redirect target so reserved characters such as
+		// # or % stay encoded.
+		if fi.IsDir() && len(c.Request().URL.Path) > 0 && c.Request().URL.Path[len(c.Request().URL.Path)-1] != '/' {
+			p = c.Request().URL.EscapedPath()
 			return c.Redirect(http.StatusMovedPermanently, sanitizeURI(p+"/"))
 		}
 		return fsFile(c, name, fileSystem)
