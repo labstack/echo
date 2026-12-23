@@ -792,6 +792,30 @@ func TestContextInline(t *testing.T) {
 	}
 }
 
+func TestContextContentDispositionOnFileError(t *testing.T) {
+	e := New()
+	e.Filesystem = os.DirFS(t.TempDir())
+
+	t.Run("attachment does not turn a fallback page into a download", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		assert.ErrorIs(t, c.Attachment("report.pdf", "report.pdf"), ErrNotFound)
+		assert.NoError(t, c.HTML(http.StatusNotFound, "<p>Report unavailable</p>"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.NotContains(t, rec.Result().Header, HeaderContentDisposition)
+	})
+
+	t.Run("inline restores the previous disposition", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set(HeaderContentDisposition, "inline")
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+		assert.ErrorIs(t, c.Inline("preview.pdf", "preview.pdf"), ErrNotFound)
+		assert.Equal(t, "inline", rec.Header().Get(HeaderContentDisposition))
+	})
+}
+
 func TestContextNoContent(t *testing.T) {
 	e := New()
 	rec := httptest.NewRecorder()

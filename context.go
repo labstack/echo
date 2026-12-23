@@ -998,6 +998,7 @@ func fsFile(c *Context, file string, filesystem fs.FS) error {
 }
 
 // Attachment sends a response as attachment, prompting client to save the file.
+// If it returns an error, the previous Content-Disposition header is preserved.
 //
 // Avoid using the leading `/` slash as most of the Go standard library fs.FS implementations require relative paths for
 // file operations.
@@ -1006,6 +1007,7 @@ func (c *Context) Attachment(file, name string) error {
 }
 
 // Inline sends a response as inline, opening the file in the browser.
+// If it returns an error, the previous Content-Disposition header is preserved.
 //
 // Avoid using the leading `/` slash as most of the Go standard library fs.FS implementations require relative paths for
 // file operations.
@@ -1016,8 +1018,19 @@ func (c *Context) Inline(file, name string) error {
 var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
 
 func (c *Context) contentDisposition(file, name, dispositionType string) error {
-	c.response.Header().Set(HeaderContentDisposition, fmt.Sprintf(`%s; filename="%s"`, dispositionType, quoteEscaper.Replace(name)))
-	return c.File(file)
+	header := c.response.Header()
+	previous, hadDisposition := header[HeaderContentDisposition]
+	header.Set(HeaderContentDisposition, fmt.Sprintf(`%s; filename="%s"`, dispositionType, quoteEscaper.Replace(name)))
+	if err := c.File(file); err != nil {
+		// The caller may handle the error by serving a different response.
+		if hadDisposition {
+			header[HeaderContentDisposition] = previous
+		} else {
+			header.Del(HeaderContentDisposition)
+		}
+		return err
+	}
+	return nil
 }
 
 // NoContent sends a response with no body and a status code.
