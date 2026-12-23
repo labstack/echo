@@ -167,11 +167,11 @@ func bindPathAndQuery(c *Context, target any) error {
 // bindFieldMeta is the cached, type-level reflection metadata for a single struct field. Reading struct
 // tags (reflect.StructTag.Get) parses the tag string on every call, so for binding-heavy endpoints we
 // compute it once per struct type and reuse it across requests (see bindStructMeta). Only type-level data
-// is cached here; per-request, per-instance reflect.Value operations still happen in bindData.
+// is cached here; per-request, per-instance reflect.Value operations still happen in bindStructFields.
 type bindFieldMeta struct {
 	index int // field index within the struct
 	// fieldKind is the DECLARED field kind (typeField.Type.Kind()), used only for unmarshal dispatch.
-	// It is intentionally not the post-anonymous-pointer-deref live kind; bindData computes that
+	// It is intentionally not the post-anonymous-pointer-deref live kind; bindStructFields computes that
 	// separately as structFieldKind where needed.
 	fieldKind reflect.Kind
 	anonymous bool   // reflect.StructField.Anonymous
@@ -236,7 +236,6 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 	if destination == nil || (len(data) == 0 && len(dataFiles) == 0) {
 		return nil
 	}
-	hasFiles := len(dataFiles) > 0
 	rv := reflect.ValueOf(destination)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return errors.New("binding destination must be a non-nil pointer")
@@ -289,7 +288,13 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		return errors.New("binding element must be a struct")
 	}
 
-	meta := bindMetaFor(typ)
+	return bindStructFields(val, data, tag, dataFiles)
+}
+
+// bindStructFields binds data into the tagged fields of val, which must be an addressable struct.
+func bindStructFields(val reflect.Value, data map[string][]string, tag string, dataFiles map[string][]*multipart.FileHeader) error {
+	hasFiles := len(dataFiles) > 0
+	meta := bindMetaFor(val.Type())
 	for fi := range meta.fields { // iterate over all destination fields
 		fm := &meta.fields[fi]
 		structField := val.Field(fm.index)
@@ -299,6 +304,13 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 			}
 		}
 		if !structField.CanSet() {
+			// An unexported embedded struct cannot be set itself, but its promoted exported fields can.
+			if fm.anonymous && structField.Kind() == reflect.Struct && fm.tagName(tag) == "" &&
+				!reflect.PointerTo(structField.Type()).Implements(reflect.TypeFor[BindUnmarshaler]()) {
+				if err := bindStructFields(structField, data, tag, dataFiles); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		structFieldKind := structField.Kind()
