@@ -172,6 +172,8 @@ func (conf ContextConfig) ServeWithHandler(t *testing.T, handler echo.HandlerFun
 		switch o := opt.(type) {
 		case echo.HTTPErrorHandler:
 			errHandler = o
+		case func(c *echo.Context, err error):
+			errHandler = o
 		}
 	}
 

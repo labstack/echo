@@ -40,6 +40,20 @@ func TestServeWithHandler_error(t *testing.T) {
 	assert.Equal(t, `{"message":"something went wrong"}`+"\n", resp.Body.String())
 }
 
+func TestServeWithHandler_plainFuncErrorHandler(t *testing.T) {
+	handler := func(c *echo.Context) error {
+		return echo.ErrNotFound
+	}
+	customErrHandler := func(c *echo.Context, err error) {
+		_ = c.String(http.StatusTeapot, "custom: "+err.Error())
+	}
+
+	resp := ContextConfig{}.ServeWithHandler(t, handler, customErrHandler)
+
+	assert.Equal(t, http.StatusTeapot, resp.Code)
+	assert.Equal(t, "custom: Not Found", resp.Body.String())
+}
+
 func TestToContext_QueryValues(t *testing.T) {
 	testConf := ContextConfig{
 		QueryValues: url.Values{"t": []string{"2006-01-02"}},
