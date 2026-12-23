@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -852,6 +853,50 @@ func TestStatic_nonValidatingCustomFSCannotEscapeRoot(t *testing.T) {
 			assert.Equal(t, http.StatusOK, rec.Code, "group=%q unescape=%v", group, unescape)
 			assert.Equal(t, "public", rec.Body.String())
 		}
+	}
+}
+
+func TestStatic_pathThatCannotNameAFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "folder"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("index page"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "robots.txt"), []byte("robots"), 0o644))
+	tooLong := strings.Repeat("a", 300) // longer than the 255 byte file name limit
+
+	var testCases = []struct {
+		name          string
+		givenHTML5    bool
+		givenNoRoute  bool
+		whenURL       string
+		skipOnWindows bool // Windows has its own error codes for long names, not covered here
+		expectBody    string
+	}{
+		{name: "ok, too long name reaches the route", whenURL: "/" + tooLong, skipOnWindows: true, expectBody: "route"},
+		{name: "ok, too long name in a folder reaches the route", whenURL: "/folder/" + tooLong, skipOnWindows: true, expectBody: "route"},
+		{name: "ok, path below a file reaches the route", whenURL: "/robots.txt/x", expectBody: "route"},
+		{name: "ok, html5 mode serves index for too long name", givenHTML5: true, givenNoRoute: true, whenURL: "/" + tooLong, skipOnWindows: true, expectBody: "index page"},
+		{name: "ok, html5 mode serves index for path below a file", givenHTML5: true, givenNoRoute: true, whenURL: "/robots.txt/x", expectBody: "index page"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipOnWindows && runtime.GOOS == "windows" {
+				t.Skip("long file name errors on Windows are not covered")
+			}
+			e := echo.New()
+			e.Use(StaticWithConfig(StaticConfig{Root: ".", Filesystem: os.DirFS(dir), HTML5: tc.givenHTML5}))
+			if !tc.givenNoRoute {
+				e.GET("/*", func(c *echo.Context) error {
+					return c.String(http.StatusOK, "route")
+				})
+			}
+
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.whenURL, nil))
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tc.expectBody, rec.Body.String())
+		})
 	}
 }
 
