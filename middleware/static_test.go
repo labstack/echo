@@ -885,3 +885,13 @@ func TestHasDotOrEmptySegment(t *testing.T) {
 		})
 	}
 }
+
+func TestStaticIgnoreBaseTrailingDotSegment(t *testing.T) {
+	e := echo.New()
+	e.Use(StaticWithConfig(StaticConfig{Root: "testdata/dist/public", IgnoreBase: true}))
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/foo/.", nil))
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}

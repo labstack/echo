@@ -259,7 +259,8 @@ func (config StaticConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			//    for filesystems that wrongly treat a backslash as a separator
 			filePath := path.Clean("./" + p)
 
-			if config.IgnoreBase {
+			// An unclean path is not opened, and its base (e.g. "." in "/foo/.") may be missing from filePath.
+			if config.IgnoreBase && !unclean {
 				routePath := path.Base(strings.TrimRight(c.Path(), "/*"))
 				baseURLPath := path.Base(p)
 				if baseURLPath == routePath {
