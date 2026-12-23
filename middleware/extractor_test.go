@@ -344,6 +344,21 @@ func TestValuesFromQuery(t *testing.T) {
 	}
 }
 
+func TestValuesFromQueryDoesNotShareQueryValues(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/?id=123&id=456", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	extractor := valuesFromQuery("id", 1)
+	values, _, err := extractor(c)
+	assert.NoError(t, err)
+
+	values[0] = "changed"
+	_ = append(values, "appended")
+
+	assert.Equal(t, []string{"123", "456"}, c.QueryParams()["id"])
+}
+
 func TestValuesFromParam(t *testing.T) {
 	examplePathValues := echo.PathValues{
 		{Name: "id", Value: "123"},

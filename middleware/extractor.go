@@ -178,7 +178,7 @@ func valuesFromQuery(param string, limit uint) ValuesExtractor {
 		} else if len(result) > int(limit)-1 {
 			result = result[:limit]
 		}
-		return result, ExtractorSourceQuery, nil
+		return append([]string{}, result...), ExtractorSourceQuery, nil
 	}
 }
 
