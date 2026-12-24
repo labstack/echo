@@ -83,6 +83,22 @@ func TestRedirectHTTPSWWWRedirect(t *testing.T) {
 			expectLocation:   "",
 			expectStatusCode: http.StatusOK,
 		},
+		{
+			whenHost:         "[::1]",
+			expectLocation:   "https://[::1]/",
+			expectStatusCode: http.StatusMovedPermanently,
+		},
+		{
+			whenHost:         "[::1]:8080",
+			expectLocation:   "https://[::1]:8080/",
+			expectStatusCode: http.StatusMovedPermanently,
+		},
+		{
+			whenHost:         "[::1]:8080",
+			whenHeader:       map[string][]string{echo.HeaderXForwardedProto: {"https"}},
+			expectLocation:   "",
+			expectStatusCode: http.StatusOK,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -171,6 +187,22 @@ func TestRedirectWWWRedirect(t *testing.T) {
 		},
 		{
 			whenHost:         "www.ip",
+			expectLocation:   "",
+			expectStatusCode: http.StatusOK,
+		},
+		{
+			whenHost:         "[::1]",
+			expectLocation:   "",
+			expectStatusCode: http.StatusOK,
+		},
+		{
+			whenHost:         "[::1]:8080",
+			expectLocation:   "",
+			expectStatusCode: http.StatusOK,
+		},
+		{
+			whenHost:         "[2001:db8::1]",
+			whenHeader:       map[string][]string{echo.HeaderXForwardedProto: {"https"}},
 			expectLocation:   "",
 			expectStatusCode: http.StatusOK,
 		},

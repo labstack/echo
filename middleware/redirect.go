@@ -166,6 +166,10 @@ func hasWWWPrefix(host string) bool {
 	return len(host) >= len(www) && strings.EqualFold(host[:len(www)], www)
 }
 
+func isIPv6Host(host string) bool {
+	return strings.HasPrefix(host, "[")
+}
+
 func stripWWWPrefix(host string) string {
 	if hasWWWPrefix(host) {
 		return host[len(www):]
@@ -193,6 +197,12 @@ var redirectHTTPS = func(scheme, host, uri string) (bool, string) {
 }
 
 var redirectHTTPSWWW = func(scheme, host, uri string) (bool, string) {
+	if isIPv6Host(host) {
+		if scheme != "https" {
+			return true, "https://" + host + uri
+		}
+		return false, ""
+	}
 	// Redirect if not HTTPS OR missing www prefix (needs either fix)
 	if scheme != "https" || !hasWWWPrefix(host) {
 		host = stripWWWPrefix(host) // Remove www if present to avoid duplication
@@ -211,7 +221,7 @@ var redirectNonHTTPSWWW = func(scheme, host, uri string) (ok bool, url string) {
 }
 
 var redirectWWW = func(scheme, host, uri string) (bool, string) {
-	if !hasWWWPrefix(host) {
+	if !hasWWWPrefix(host) && !isIPv6Host(host) {
 		return true, scheme + "://www." + host + uri
 	}
 	return false, ""
