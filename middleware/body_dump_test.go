@@ -737,3 +737,32 @@ func TestBodyDumpWithConfig_RejectsInvalidNegativeLimits(t *testing.T) {
 	_, err = BodyDumpConfig{Handler: handler, MaxResponseBytes: -2}.ToMiddleware()
 	assert.EqualError(t, err, "body dump limits must be non-negative or -1 to disable limits")
 }
+
+func TestBodyDump_HandlerCanRetainBodies(t *testing.T) {
+	var reqBodies, resBodies [][]byte
+	mw := BodyDump(func(c *echo.Context, reqBody, resBody []byte, err error) {
+		reqBodies = append(reqBodies, reqBody)
+		resBodies = append(resBodies, resBody)
+	})
+
+	e := echo.New()
+	h := mw(func(c *echo.Context) error {
+		body, err := io.ReadAll(c.Request().Body)
+		if err != nil {
+			return err
+		}
+		return c.String(http.StatusOK, "response to "+string(body))
+	})
+
+	// sync.Pool may drop a buffer, so send enough requests to have some buffers reused.
+	const requests = 50
+	for i := range requests {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf("request %02d", i)))
+		assert.NoError(t, h(e.NewContext(req, httptest.NewRecorder())))
+	}
+
+	for i := range requests {
+		assert.Equal(t, fmt.Sprintf("request %02d", i), string(reqBodies[i]))
+		assert.Equal(t, fmt.Sprintf("response to request %02d", i), string(resBodies[i]))
+	}
+}

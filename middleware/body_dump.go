@@ -137,7 +137,7 @@ func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			err := next(c)
 
 			// Callback
-			config.Handler(c, reqBody, resBuf.Bytes(), err)
+			config.Handler(c, reqBody, bytes.Clone(resBuf.Bytes()), err) // resBuf is reused by later requests
 
 			return err
 		}
