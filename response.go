@@ -297,6 +297,9 @@ type headResponseWriter struct {
 	wroteStatus bool
 	bodyBytes   int64
 	sniffBuf    []byte
+	// flushed records a Flush call, which commits the response for GET without
+	// letting net/http add a Content-Length afterwards.
+	flushed bool
 }
 
 func (w *headResponseWriter) Header() http.Header {
@@ -333,8 +336,13 @@ func (w *headResponseWriter) Write(b []byte) (int, error) {
 }
 
 func (w *headResponseWriter) Flush() {
-	// No-op on purpose. A HEAD response has no body, and flushing early would
-	// commit headers before Content-Length can be finalized.
+	// Nothing is sent here: a HEAD response has no body, and emitting headers
+	// early would prevent finalizing Content-Length. A flush still commits the
+	// response, as it does for GET, so later errors cannot replace the status.
+	if !w.wroteStatus {
+		w.WriteHeader(http.StatusOK)
+	}
+	w.flushed = true
 }
 
 func (w *headResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -360,6 +368,7 @@ func (w *headResponseWriter) commit() {
 	if w.wroteStatus &&
 		dst.Get(HeaderContentLength) == "" &&
 		dst.Get("Transfer-Encoding") == "" &&
+		!(w.flushed && w.bodyBytes == 0) &&
 		!statusMustNotHaveBody(w.status) {
 		dst.Set(HeaderContentLength, strconv.FormatInt(w.bodyBytes, 10))
 	}
