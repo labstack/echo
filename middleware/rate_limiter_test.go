@@ -411,6 +411,54 @@ func TestRateLimiterMemoryStore_cleanupStaleVisitors(t *testing.T) {
 	assert.Equal(t, true, exists)
 }
 
+func TestRateLimiterMemoryStore_cleanupKeepsRefillingVisitors(t *testing.T) {
+	now := time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)
+	newStore := func(rate float64) *RateLimiterMemoryStore {
+		store := NewRateLimiterMemoryStoreWithConfig(RateLimiterMemoryStoreConfig{Rate: rate, Burst: 2, ExpiresIn: 3 * time.Minute})
+		store.timeNow = func() time.Time { return now }
+		store.lastCleanup = now
+		return store
+	}
+	countAllowed := func(store *RateLimiterMemoryStore, identifier string) int {
+		count := 0
+		for range 5 {
+			if allowed, _ := store.Allow(identifier); allowed {
+				count++
+			}
+		}
+		return count
+	}
+
+	t.Run("limit holds when the burst refills slower than ExpiresIn", func(t *testing.T) {
+		store := newStore(2.0 / 600) // 2 requests per 10 minutes, one token every 5 minutes
+
+		assert.Equal(t, 2, countAllowed(store, "A"))
+
+		now = now.Add(4 * time.Minute)
+		store.Allow("B") // triggers the cleanup
+		assert.Equal(t, 0, countAllowed(store, "A"))
+
+		now = now.Add(4 * time.Minute)
+		store.Allow("B")
+		assert.Equal(t, 1, countAllowed(store, "A"))
+
+		now = now.Add(11 * time.Minute)
+		store.Allow("B")
+		assert.NotContains(t, store.visitors, "A") // refilled, so it can be removed
+		assert.Equal(t, 2, countAllowed(store, "A"))
+	})
+
+	t.Run("zero rate never refills and expires by time", func(t *testing.T) {
+		store := newStore(0)
+
+		assert.Equal(t, 2, countAllowed(store, "A"))
+
+		now = now.Add(4 * time.Minute)
+		store.Allow("B")
+		assert.NotContains(t, store.visitors, "A")
+	})
+}
+
 func TestNewRateLimiterMemoryStore(t *testing.T) {
 	testCases := []struct {
 		rate              float64

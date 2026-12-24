@@ -244,7 +244,7 @@ func NewRateLimiterMemoryStoreWithConfig(config RateLimiterMemoryStoreConfig) (s
 type RateLimiterMemoryStoreConfig struct {
 	Rate      float64       // Rate of requests allowed to pass as req/s. For more info check out Limiter docs - https://pkg.go.dev/golang.org/x/time/rate#Limit.
 	Burst     int           // Burst is maximum number of requests to pass at the same moment. It additionally allows a number of requests to pass when rate limit is reached.
-	ExpiresIn time.Duration // ExpiresIn is the duration after that a rate limiter is cleaned up
+	ExpiresIn time.Duration // ExpiresIn is the duration after that a rate limiter is cleaned up. A limiter that has not refilled its burst yet is kept until it has.
 }
 
 // DefaultRateLimiterMemoryStoreConfig provides default configuration values for RateLimiterMemoryStore
@@ -314,11 +314,16 @@ func (store *RateLimiterMemoryStore) setRateLimitHeaders(c *echo.Context, allowe
 
 /*
 cleanupStaleVisitors helps manage the size of the visitors map by removing stale records
-of users who haven't visited again after the configured expiry time has elapsed
+of users who haven't visited again after the configured expiry time has elapsed.
+A visitor whose limiter is still refilling is kept, as a new limiter would start with a full burst
+and let the visitor exceed the configured rate. With a rate of 0 it never refills, so only the expiry time counts.
 */
 func (store *RateLimiterMemoryStore) cleanupStaleVisitors(now time.Time) {
 	for id, visitor := range store.visitors {
-		if now.Sub(visitor.lastSeen) > store.expiresIn {
+		if now.Sub(visitor.lastSeen) <= store.expiresIn {
+			continue
+		}
+		if store.rate <= 0 || visitor.TokensAt(now) >= float64(visitor.Burst()) {
 			delete(store.visitors, id)
 		}
 	}
