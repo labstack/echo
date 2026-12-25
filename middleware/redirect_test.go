@@ -447,6 +447,42 @@ func TestRedirectWWWCaseAndWebSocketScheme(t *testing.T) {
 	}
 }
 
+// An IP literal has no www variant, so the WWW redirects must leave the host
+// alone instead of building an authority such as "www.[::1]:8080".
+func TestRedirectIPLiteralHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, host string
+		make            func() echo.MiddlewareFunc
+		want            string
+	}{
+		{"WWWRedirect ipv6 with port", "http://[::1]:8080/docs", "[::1]:8080", WWWRedirect, ""},
+		{"WWWRedirect ipv6 without port", "http://[::1]/docs", "[::1]", WWWRedirect, ""},
+		{"WWWRedirect ipv4", "http://127.0.0.1:8080/docs", "127.0.0.1:8080", WWWRedirect, ""},
+		{"HTTPSWWWRedirect ipv6 upgrades scheme", "http://[::1]:8080/docs", "[::1]:8080", HTTPSWWWRedirect, "https://[::1]:8080/docs"},
+		{"HTTPSWWWRedirect ipv6 already https", "https://[::1]:8080/docs", "[::1]:8080", HTTPSWWWRedirect, ""},
+		{"HTTPSWWWRedirect ipv4 upgrades scheme", "http://127.0.0.1:8080/docs", "127.0.0.1:8080", HTTPSWWWRedirect, "https://127.0.0.1:8080/docs"},
+		{"NonWWWRedirect ipv6", "http://[::1]:8080/docs", "[::1]:8080", NonWWWRedirect, ""},
+		{"HTTPSNonWWWRedirect ipv6", "http://[::1]:8080/docs", "[::1]:8080", HTTPSNonWWWRedirect, "https://[::1]:8080/docs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			req.Host = tc.host
+			rec := httptest.NewRecorder()
+			called := false
+			err := tc.make()(func(ctx *echo.Context) error {
+				called = true
+				return ctx.NoContent(http.StatusOK)
+			})(e.NewContext(req, rec))
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, rec.Header().Get(echo.HeaderLocation))
+			if tc.want == "" {
+				assert.True(t, called, "the request should reach the handler without a redirect")
+			}
+		})
+	}
+}
+
 func TestRedirectAsteriskTarget(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodOptions, "*", nil)
