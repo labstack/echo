@@ -168,3 +168,16 @@ func TestSecureWithConfig_HSTSIgnoresForwardedProtoFromUntrustedClient(t *testin
 
 	assert.Equal(t, "", rec.Header().Get(echo.HeaderStrictTransportSecurity))
 }
+func TestSecure_NegativeHSTSMaxAge(t *testing.T) {
+	_, err := SecureConfig{HSTSMaxAge: -1}.ToMiddleware()
+	if err == nil {
+		t.Fatal("expected error for negative HSTSMaxAge, got nil")
+	}
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected SecureWithConfig to panic for negative HSTSMaxAge")
+		}
+	}()
+	SecureWithConfig(SecureConfig{HSTSMaxAge: -1})
+}
