@@ -177,6 +177,11 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	}
 	// An empty write to a 204 or 304 is not an error, but starting gzip would write its header as a body.
 	if len(b) == 0 && (w.code == http.StatusNoContent || w.code == http.StatusNotModified) {
+		if !w.wroteBody && !w.minLengthExceeded {
+			// Commit the status now, as without gzip, so middleware inside Gzip can see it.
+			w.passthrough = true
+			w.ResponseWriter.WriteHeader(w.code)
+		}
 		return 0, nil
 	}
 

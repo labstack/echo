@@ -590,6 +590,36 @@ func TestGzip_EmptyWriteOnBodylessStatus(t *testing.T) {
 	}
 }
 
+func TestGzip_EmptyWriteOnBodylessStatusIsLogged(t *testing.T) {
+	for _, code := range []int{http.StatusNoContent, http.StatusNotModified} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var logged int
+			e := echo.New()
+			e.Use(Gzip())
+			e.Use(RequestLoggerWithConfig(RequestLoggerConfig{
+				LogStatus: true,
+				LogValuesFunc: func(c *echo.Context, v RequestLoggerValues) error {
+					logged = v.Status
+					return nil
+				},
+			}))
+			e.GET("/", func(c *echo.Context) error {
+				return c.String(code, "")
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, code, rec.Code)
+			assert.Equal(t, code, logged)
+			assert.Empty(t, rec.Header().Get(echo.HeaderContentEncoding))
+			assert.Empty(t, rec.Body.String())
+		})
+	}
+}
+
 func TestGzip_ErrorReturned(t *testing.T) {
 	e := echo.New()
 	e.Use(Gzip())
