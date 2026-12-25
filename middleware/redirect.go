@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 
@@ -162,6 +163,20 @@ func (config RedirectConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 	}, nil
 }
 
+// isIPLiteral reports whether host is an IP literal, with or without a port,
+// such as "[::1]:8080" or "127.0.0.1". Prepending "www." to one produces an
+// authority that is not a valid URL, so the WWW redirects leave these alone.
+func isIPLiteral(host string) bool {
+	if strings.HasPrefix(host, "[") {
+		return true
+	}
+	name := host
+	if withoutPort, _, err := net.SplitHostPort(host); err == nil {
+		name = withoutPort
+	}
+	return net.ParseIP(name) != nil
+}
+
 func hasWWWPrefix(host string) bool {
 	return len(host) >= len(www) && strings.EqualFold(host[:len(www)], www)
 }
@@ -193,6 +208,13 @@ var redirectHTTPS = func(scheme, host, uri string) (bool, string) {
 }
 
 var redirectHTTPSWWW = func(scheme, host, uri string) (bool, string) {
+	// An IP literal has no www variant, so only the scheme can be upgraded.
+	if isIPLiteral(host) {
+		if scheme != "https" {
+			return true, "https://" + host + uri
+		}
+		return false, ""
+	}
 	// Redirect if not HTTPS OR missing www prefix (needs either fix)
 	if scheme != "https" || !hasWWWPrefix(host) {
 		host = stripWWWPrefix(host) // Remove www if present to avoid duplication
@@ -211,6 +233,10 @@ var redirectNonHTTPSWWW = func(scheme, host, uri string) (ok bool, url string) {
 }
 
 var redirectWWW = func(scheme, host, uri string) (bool, string) {
+	// An IP literal has no www variant to redirect to.
+	if isIPLiteral(host) {
+		return false, ""
+	}
 	if !hasWWWPrefix(host) {
 		return true, scheme + "://www." + host + uri
 	}
