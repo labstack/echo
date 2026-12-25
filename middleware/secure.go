@@ -4,6 +4,7 @@
 package middleware
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/labstack/echo/v5"
@@ -99,6 +100,9 @@ func SecureWithConfig(config SecureConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts SecureConfig to middleware or returns an error for invalid configuration
 func (config SecureConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+	if config.HSTSMaxAge < 0 {
+		return nil, errors.New("HSTS max age must be non-negative")
+	}
 	// Defaults
 	if config.Skipper == nil {
 		config.Skipper = DefaultSecureConfig.Skipper
