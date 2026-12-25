@@ -15,6 +15,34 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestRewriteCachedQueryParams(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		target    string
+		wantPage  string
+		wantExtra string
+	}{
+		{"replace query", "/new?page=2", "2", ""},
+		{"drop query", "/new", "", ""},
+		{"keep query", "/new?page=1", "1", "cached"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			c := e.NewContext(httptest.NewRequest(http.MethodGet, "/old?page=1", nil), httptest.NewRecorder())
+			c.QueryParams().Set("extra", "cached")
+
+			handler := Rewrite(map[string]string{"/old*": tc.target})(func(c *echo.Context) error {
+				assert.Equal(t, "/new", c.Request().URL.Path)
+				assert.Equal(t, tc.wantPage, c.QueryParam("page"))
+				assert.Equal(t, tc.wantPage, c.QueryParams().Get("page"))
+				assert.Equal(t, tc.wantExtra, c.QueryParam("extra"))
+				return nil
+			})
+			assert.NoError(t, handler(c))
+		})
+	}
+}
+
 func TestRewriteAfterRouting(t *testing.T) {
 	e := echo.New()
 	// middlewares added with `Use()` are executed after routing is done and do not affect which route handler is matched

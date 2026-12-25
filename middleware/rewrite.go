@@ -78,7 +78,7 @@ func (config RewriteConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return next(c)
 			}
 
-			if err := rewriteURL(rules, c.Request(), isRouted(c)); err != nil {
+			if err := rewriteRequest(c, rules, isRouted(c)); err != nil {
 				return err
 			}
 			return next(c)
