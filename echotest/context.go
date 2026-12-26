@@ -24,7 +24,7 @@ type ContextConfig struct {
 	// Response will be used instead of default `httptest.NewRecorder()`
 	Response *httptest.ResponseRecorder
 
-	// QueryValues will be set as Request.URL.RawQuery value
+	// If non-empty, QueryValues replaces the query in Request.URL and any existing Request.RequestURI.
 	QueryValues url.Values
 
 	// Headers will be set as Request.Header value
@@ -89,7 +89,16 @@ func (conf ContextConfig) ToContextRecorder(t *testing.T) (*echo.Context, *httpt
 	}
 
 	if len(conf.QueryValues) > 0 {
-		conf.Request.URL.RawQuery = conf.QueryValues.Encode()
+		req := conf.Request
+		req.URL.RawQuery = conf.QueryValues.Encode()
+		if req.RequestURI != "" {
+			// Keep the original request target, including any scheme, host and escaped path.
+			target, _, _ := strings.Cut(req.RequestURI, "?")
+			req.RequestURI = target
+			if req.URL.RawQuery != "" || req.URL.ForceQuery {
+				req.RequestURI += "?" + req.URL.RawQuery
+			}
+		}
 	}
 	if len(conf.Headers) > 0 {
 		conf.Request.Header = conf.Headers

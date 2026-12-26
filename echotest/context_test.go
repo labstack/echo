@@ -2,6 +2,7 @@ package echotest
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -50,6 +51,45 @@ func TestToContext_QueryValues(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, "2006-01-02", v)
+	assert.Equal(t, "/?t=2006-01-02", c.Request().RequestURI)
+}
+
+func TestToContext_QueryValuesReplaceExistingQuery(t *testing.T) {
+	conf := ContextConfig{
+		Request:     httptest.NewRequest(http.MethodGet, "https://example.com/a%2Fb?old=1", nil),
+		QueryValues: url.Values{"q": {"a b", "c"}},
+	}
+	req := conf.ToContext(t).Request()
+
+	assert.Equal(t, "q=a+b&q=c", req.URL.RawQuery)
+	assert.Equal(t, "https://example.com/a%2Fb?q=a+b&q=c", req.RequestURI)
+}
+
+func TestToContext_QueryValuesEncodeEmpty(t *testing.T) {
+	for _, tt := range []struct{ target, want string }{
+		{"/list?old=1", "/list"},
+		{"/list?", "/list?"},
+	} {
+		conf := ContextConfig{
+			Request:     httptest.NewRequest(http.MethodGet, tt.target, nil),
+			QueryValues: url.Values{"q": nil},
+		}
+		req := conf.ToContext(t).Request()
+
+		assert.Empty(t, req.URL.RawQuery)
+		assert.Equal(t, tt.want, req.RequestURI)
+	}
+}
+
+func TestToContext_QueryValuesClientRequest(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "/list", nil)
+	assert.NoError(t, err)
+	conf := ContextConfig{Request: req, QueryValues: url.Values{"q": {"abc"}}}
+
+	got := conf.ToContext(t).Request()
+
+	assert.Equal(t, "q=abc", got.URL.RawQuery)
+	assert.Empty(t, got.RequestURI)
 }
 
 func TestToContext_Headers(t *testing.T) {
