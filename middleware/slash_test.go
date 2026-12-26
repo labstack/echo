@@ -478,6 +478,8 @@ func TestTrailingSlashEncodedFinalSegment(t *testing.T) {
 	}{
 		{"add", "/files/a%2F", "/files/:id/", "/files/a%2F/", false},
 		{"remove", "/files/a%2F/", "/files/:id", "/files/a%2F", true},
+		{"add with empty query", "/files/a%2F?", "/files/:id/", "/files/a%2F/?", false},
+		{"remove with empty query", "/files/a%2F/?", "/files/:id", "/files/a%2F?", true},
 		{"already removed", "/files/a%2F", "/files/:id", "", true},
 	} {
 		for _, code := range []int{0, http.StatusMovedPermanently} {
@@ -488,7 +490,10 @@ func TestTrailingSlashEncodedFinalSegment(t *testing.T) {
 					mw = RemoveTrailingSlashWithConfig(RemoveTrailingSlashConfig{RedirectCode: code})
 				}
 				e.Pre(mw)
-				e.GET(tc.route, func(c *echo.Context) error { return c.String(http.StatusOK, c.Param("id")) })
+				e.GET(tc.route, func(c *echo.Context) error {
+					assert.Equal(t, c.Request().URL.RequestURI(), c.Request().RequestURI)
+					return c.String(http.StatusOK, c.Param("id"))
+				})
 				rec := httptest.NewRecorder()
 				e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
 				if code != 0 && tc.location != "" {
