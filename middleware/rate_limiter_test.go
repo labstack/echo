@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"errors"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -452,6 +453,16 @@ func TestRateLimiterMemoryStore_cleanupKeepsRefillingVisitors(t *testing.T) {
 		store := newStore(0)
 
 		assert.Equal(t, 2, countAllowed(store, "A"))
+
+		now = now.Add(4 * time.Minute)
+		store.Allow("B")
+		assert.NotContains(t, store.visitors, "A")
+	})
+
+	t.Run("NaN rate expires by time", func(t *testing.T) {
+		store := newStore(math.NaN())
+
+		store.Allow("A")
 
 		now = now.Add(4 * time.Minute)
 		store.Allow("B")

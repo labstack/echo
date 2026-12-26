@@ -316,14 +316,14 @@ func (store *RateLimiterMemoryStore) setRateLimitHeaders(c *echo.Context, allowe
 cleanupStaleVisitors helps manage the size of the visitors map by removing stale records
 of users who haven't visited again after the configured expiry time has elapsed.
 A visitor whose limiter is still refilling is kept, as a new limiter would start with a full burst
-and let the visitor exceed the configured rate. With a rate of 0 it never refills, so only the expiry time counts.
+and let the visitor exceed the configured rate. With a rate of 0 or NaN it never refills, so only the expiry time counts.
 */
 func (store *RateLimiterMemoryStore) cleanupStaleVisitors(now time.Time) {
 	for id, visitor := range store.visitors {
 		if now.Sub(visitor.lastSeen) <= store.expiresIn {
 			continue
 		}
-		if store.rate <= 0 || visitor.TokensAt(now) >= float64(visitor.Burst()) {
+		if store.rate <= 0 || math.IsNaN(store.rate) || visitor.TokensAt(now) >= float64(visitor.Burst()) {
 			delete(store.visitors, id)
 		}
 	}
