@@ -30,6 +30,8 @@ type Binder interface {
 // layouts without a timezone give UTC times. JSON and XML decoding do not use this tag.
 // HTML datetime-local inputs omit seconds by default, so bind them with a Go layout
 // such as "2006-01-02T15:04" instead of "date-time-local".
+// time.Duration fields (and pointers and slices of them) accept time.ParseDuration
+// strings such as "1m30s"; a plain integer is read as nanoseconds.
 type DefaultBinder struct{}
 
 var errUnsupportedBindMapValue = errors.New("binding element must be a map with string, []string or any values")
@@ -496,6 +498,13 @@ func unmarshalInputToField(valueKind reflect.Kind, val string, field reflect.Val
 	}
 
 	switch unmarshaler := fieldIValue.(type) {
+	case *time.Duration:
+		d, err := parseBindDuration(val)
+		if err != nil {
+			return true, err
+		}
+		*unmarshaler = d
+		return true, nil
 	case BindUnmarshaler:
 		return true, unmarshaler.UnmarshalParam(val)
 	case encoding.TextUnmarshaler:
@@ -503,6 +512,23 @@ func unmarshalInputToField(valueKind reflect.Kind, val string, field reflect.Val
 	}
 
 	return false, nil
+}
+
+// parseBindDuration reads a duration such as "1m30s", the same way the generic
+// QueryParam and the ValueBinder helpers do. A plain integer is still read as a
+// number of nanoseconds and an empty value as zero, as they were before.
+func parseBindDuration(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err == nil {
+		return d, nil
+	}
+	if n, intErr := strconv.ParseInt(value, 10, 64); intErr == nil {
+		return time.Duration(n), nil
+	}
+	return 0, err
 }
 
 func setIntField(value string, bitSize int, field reflect.Value) error {
