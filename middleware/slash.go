@@ -23,7 +23,7 @@ type AddTrailingSlashConfig struct {
 }
 
 // AddTrailingSlash returns a root level (before router) middleware which adds a
-// trailing slash to the request `URL#Path`.
+// trailing slash to the request `URL#Path`. It preserves the query string, including a bare "?".
 //
 // Usage `Echo#Pre(AddTrailingSlash())`
 func AddTrailingSlash() echo.MiddlewareFunc {
@@ -60,7 +60,7 @@ func (config AddTrailingSlashConfig) ToMiddleware() (echo.MiddlewareFunc, error)
 				path += "/"
 				rawPath += "/"
 				uri := rawPath
-				if qs != "" {
+				if url.ForceQuery || qs != "" {
 					uri += "?" + qs
 				}
 
@@ -92,7 +92,7 @@ type RemoveTrailingSlashConfig struct {
 }
 
 // RemoveTrailingSlash returns a root level (before router) middleware which removes
-// a trailing slash from the request URI.
+// a trailing slash from the request URI. It preserves the query string, including a bare "?".
 //
 // Usage `Echo#Pre(RemoveTrailingSlash())`
 func RemoveTrailingSlash() echo.MiddlewareFunc {
@@ -129,7 +129,7 @@ func (config RemoveTrailingSlashConfig) ToMiddleware() (echo.MiddlewareFunc, err
 				path = path[:len(path)-1]
 				rawPath = rawPath[:len(rawPath)-1]
 				uri := rawPath
-				if qs != "" {
+				if url.ForceQuery || qs != "" {
 					uri += "?" + qs
 				}
 
