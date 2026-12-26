@@ -567,6 +567,24 @@ func TestValueBinder_Strings(t *testing.T) {
 	}
 }
 
+func TestValueBinder_StringsEmptySlice(t *testing.T) {
+	c := createTestContext("/search?blank=", nil, nil)
+	c.QueryParams()["param"] = []string{}
+	b := QueryParamsBinder(c)
+
+	optional := []string{"default"}
+	assert.NoError(t, b.Strings("param", &optional).BindError())
+	assert.Equal(t, []string{"default"}, optional)
+
+	required := []string{"default"}
+	err := b.MustStrings("param", &required).BindError()
+	assert.EqualError(t, err, "code=400, message=required field value is empty, field=param")
+	assert.Equal(t, []string{"default"}, required)
+
+	assert.NoError(t, b.MustStrings("blank", &required).BindError())
+	assert.Equal(t, []string{""}, required)
+}
+
 func TestValueBinder_Int64_intValue(t *testing.T) {
 	var testCases = []struct {
 		name            string

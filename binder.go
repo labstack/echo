@@ -279,28 +279,29 @@ func (b *ValueBinder) MustString(sourceParam string, dest *string) *ValueBinder 
 	return b
 }
 
-// Strings binds parameter values to slice of string
+// Strings binds parameter values to dest, leaving it unchanged if there are no values.
 func (b *ValueBinder) Strings(sourceParam string, dest *[]string) *ValueBinder {
 	if b.failFast && b.errors != nil {
 		return b
 	}
 
 	value := b.ValuesFunc(sourceParam)
-	if value == nil {
+	if len(value) == 0 {
 		return b
 	}
 	*dest = value
 	return b
 }
 
-// MustStrings requires parameter values to exist to bind to slice of string variables. Returns error when value does not exist
+// MustStrings binds parameter values to dest and records an error if there are no values.
+// An empty string counts as a value.
 func (b *ValueBinder) MustStrings(sourceParam string, dest *[]string) *ValueBinder {
 	if b.failFast && b.errors != nil {
 		return b
 	}
 
 	value := b.ValuesFunc(sourceParam)
-	if value == nil {
+	if len(value) == 0 {
 		b.setError(b.ErrorFunc(sourceParam, []string{}, "required field value is empty", nil))
 		return b
 	}
