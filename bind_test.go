@@ -249,6 +249,36 @@ func TestBindQueryParams(t *testing.T) {
 	}
 }
 
+func TestBindQueryParamsDuration(t *testing.T) {
+	type durations struct {
+		Timeout  time.Duration   `query:"timeout"`
+		Retry    *time.Duration  `query:"retry"`
+		Backoffs []time.Duration `query:"backoff"`
+		Legacy   time.Duration   `query:"legacy"`
+		Empty    time.Duration   `query:"empty"`
+	}
+	e := New()
+	req := httptest.NewRequest(http.MethodGet, "/?timeout=1m30s&retry=250ms&backoff=1s&backoff=2s&legacy=10&empty=", nil)
+	c := e.NewContext(req, httptest.NewRecorder())
+
+	var d durations
+	err := c.Bind(&d)
+
+	if assert.NoError(t, err) {
+		assert.Equal(t, 90*time.Second, d.Timeout)
+		if assert.NotNil(t, d.Retry) {
+			assert.Equal(t, 250*time.Millisecond, *d.Retry)
+		}
+		assert.Equal(t, []time.Duration{time.Second, 2 * time.Second}, d.Backoffs)
+		assert.Equal(t, 10*time.Nanosecond, d.Legacy) // a plain integer is still nanoseconds
+		assert.Equal(t, time.Duration(0), d.Empty)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/?timeout=soon", nil)
+	c = e.NewContext(req, httptest.NewRecorder())
+	assert.Error(t, c.Bind(&durations{}))
+}
+
 func TestBindQueryParamsToNonPointer(t *testing.T) {
 	e := New()
 	req := httptest.NewRequest(http.MethodGet, "/?id=1", nil)
