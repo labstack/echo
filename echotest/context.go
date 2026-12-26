@@ -27,7 +27,7 @@ type ContextConfig struct {
 	// QueryValues will be set as Request.URL.RawQuery value
 	QueryValues url.Values
 
-	// Headers will be set as Request.Header value
+	// A copy of Headers will be set as Request.Header.
 	Headers http.Header
 
 	// PathValues initializes context.PathValues with given value.
@@ -92,7 +92,7 @@ func (conf ContextConfig) ToContextRecorder(t *testing.T) (*echo.Context, *httpt
 		conf.Request.URL.RawQuery = conf.QueryValues.Encode()
 	}
 	if len(conf.Headers) > 0 {
-		conf.Request.Header = conf.Headers
+		conf.Request.Header = conf.Headers.Clone()
 	}
 	if len(conf.FormValues) > 0 {
 		body := strings.NewReader(url.Values(conf.FormValues).Encode())

@@ -63,6 +63,26 @@ func TestToContext_Headers(t *testing.T) {
 	assert.Equal(t, "ABC", id)
 }
 
+func TestToContextDoesNotModifyReusableHeaders(t *testing.T) {
+	headers := make(http.Header)
+	headers.Set(echo.HeaderXRequestID, "test-id")
+
+	jsonContext := (ContextConfig{
+		Headers:  headers,
+		JSONBody: []byte(`{"name":"Echo"}`),
+	}).ToContext(t)
+	assert.Equal(t, echo.MIMEApplicationJSON, jsonContext.Request().Header.Get(echo.HeaderContentType))
+
+	formContext := (ContextConfig{
+		Headers:    headers,
+		FormValues: url.Values{"name": {"Echo"}},
+	}).ToContext(t)
+	assert.Equal(t, echo.MIMEApplicationForm, formContext.Request().Header.Get(echo.HeaderContentType))
+	assert.Equal(t, "Echo", formContext.FormValue("name"))
+	assert.Equal(t, "test-id", formContext.Request().Header.Get(echo.HeaderXRequestID))
+	assert.Empty(t, headers.Get(echo.HeaderContentType))
+}
+
 func TestToContext_PathValues(t *testing.T) {
 	testConf := ContextConfig{
 		PathValues: echo.PathValues{{
