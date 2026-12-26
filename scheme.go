@@ -99,28 +99,42 @@ func isTrustedPeer(remoteAddr string, checker *ipChecker) bool {
 
 func schemeFromHeaders(req *http.Request) string {
 	// When X-Forwarded-Proto is present it is the only header used: a trusted proxy sets it, and the other headers
-	// might be client-supplied values that the proxy did not remove. With several values (repeated header lines or a
-	// comma-separated list) the last one was added by the nearest proxy.
-	if values := req.Header.Values(HeaderXForwardedProto); len(values) > 0 && values[len(values)-1] != "" {
-		last := values[len(values)-1]
-		if i := strings.LastIndexByte(last, ','); i != -1 {
-			last = last[i+1:]
-		}
-		if scheme, ok := canonicalProto(strings.TrimSpace(last)); ok {
+	// might be client-supplied values that the proxy did not remove.
+	if value, ok := lastHeaderValue(req.Header, HeaderXForwardedProto); ok {
+		if scheme, ok := canonicalProto(value); ok {
 			return scheme
 		}
 		return "http"
 	}
-	if scheme, ok := canonicalProto(req.Header.Get(HeaderXForwardedProtocol)); ok {
-		return scheme
+	if value, ok := lastHeaderValue(req.Header, HeaderXForwardedProtocol); ok {
+		if scheme, ok := canonicalProto(value); ok {
+			return scheme
+		}
 	}
-	if ssl := req.Header.Get(HeaderXForwardedSsl); ssl == "on" {
+	if value, ok := lastHeaderValue(req.Header, HeaderXForwardedSsl); ok && value == "on" {
 		return "https"
 	}
-	if scheme, ok := canonicalProto(req.Header.Get(HeaderXUrlScheme)); ok {
-		return scheme
+	if value, ok := lastHeaderValue(req.Header, HeaderXUrlScheme); ok {
+		if scheme, ok := canonicalProto(value); ok {
+			return scheme
+		}
 	}
 	return "http"
+}
+
+// lastHeaderValue returns the last value of the header and reports whether the header has a non-empty line. With several
+// values (repeated header lines or a comma-separated list) the last one was added by the nearest proxy. The last value
+// can be empty, e.g. for `http,` or when an empty line follows other lines.
+func lastHeaderValue(header http.Header, name string) (string, bool) {
+	values := header.Values(name)
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		last := values[len(values)-1]
+		return strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:]), true
+	}
+	return "", false
 }
 
 // canonicalProto returns the lowercase form of proto if it is `http`, `https`, `ws` or `wss` (in any case).
