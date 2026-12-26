@@ -128,6 +128,19 @@ func orderedRewriteRules(rules []rewriteRule) []rewriteRule {
 	return rules
 }
 
+func rewriteRequest(c *echo.Context, rules []rewriteRule, routed bool) error {
+	req := c.Request()
+	query := req.URL.RawQuery
+	if err := rewriteURL(rules, req, routed); err != nil {
+		return err
+	}
+	if req.URL.RawQuery != query {
+		// Clear query parameters cached by earlier middleware.
+		c.SetRequest(req)
+	}
+	return nil
+}
+
 // rewriteURL rewrites req.URL with the first matching rule in the given order (see orderedRewriteRules).
 //
 // With routed set (the router has already chosen a route), the target is applied as a literal path and query

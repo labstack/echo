@@ -305,7 +305,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if routed && hasDotSegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
-			if err := rewriteURL(rewriteRules, req, routed); err != nil {
+			if err := rewriteRequest(c, rewriteRules, routed); err != nil {
 				return config.ErrorHandler(c, err)
 			}
 
