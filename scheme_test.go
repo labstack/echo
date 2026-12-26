@@ -175,6 +175,71 @@ func TestExtractSchemeFromHeaders(t *testing.T) {
 	}
 }
 
+func TestExtractSchemeFromHeaders_severalValues(t *testing.T) {
+	var testCases = []struct {
+		name         string
+		givenHeaders http.Header
+		expect       string
+	}{
+		{
+			name:         "uses last X-Forwarded-Protocol line",
+			givenHeaders: http.Header{HeaderXForwardedProtocol: []string{"https", "http"}},
+			expect:       "http",
+		},
+		{
+			name:         "uses last X-Forwarded-Protocol list value",
+			givenHeaders: http.Header{HeaderXForwardedProtocol: []string{"http, https"}},
+			expect:       "https",
+		},
+		{
+			name:         "uses last X-Forwarded-Ssl line",
+			givenHeaders: http.Header{HeaderXForwardedSsl: []string{"on", "off"}},
+			expect:       "http",
+		},
+		{
+			name:         "uses last X-Forwarded-Ssl list value",
+			givenHeaders: http.Header{HeaderXForwardedSsl: []string{"off, on"}},
+			expect:       "https",
+		},
+		{
+			name:         "uses last X-Url-Scheme line",
+			givenHeaders: http.Header{HeaderXUrlScheme: []string{"https", "http"}},
+			expect:       "http",
+		},
+		{
+			name:         "uses last X-Url-Scheme list value",
+			givenHeaders: http.Header{HeaderXUrlScheme: []string{"http, https"}},
+			expect:       "https",
+		},
+		{
+			name: "ignores other headers when the last X-Forwarded-Proto line is empty",
+			givenHeaders: http.Header{
+				HeaderXForwardedProto: []string{"http", ""},
+				HeaderXForwardedSsl:   []string{"on"},
+			},
+			expect: "http",
+		},
+		{
+			name: "uses other headers when every X-Forwarded-Proto line is empty",
+			givenHeaders: http.Header{
+				HeaderXForwardedProto: []string{"", ""},
+				HeaderXForwardedSsl:   []string{"on"},
+			},
+			expect: "https",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "10.0.0.1:1234"
+			req.Header = tc.givenHeaders
+
+			assert.Equal(t, tc.expect, ExtractSchemeFromHeaders()(req))
+		})
+	}
+}
+
 func TestLegacySchemeExtractor(t *testing.T) {
 	var testCases = []struct {
 		name         string
