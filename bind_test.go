@@ -1751,6 +1751,66 @@ func TestBindMultipartFormFiles(t *testing.T) {
 	})
 }
 
+func TestBindMultipartFormEmptyFileInput(t *testing.T) {
+	type target struct {
+		Name   string                  `form:"name"`
+		File   *multipart.FileHeader   `form:"file"`
+		Ptrs   []*multipart.FileHeader `form:"ptrs"`
+		Values []multipart.FileHeader  `form:"values"`
+	}
+	// Browsers submit a file input without a selected file as a part with an empty filename.
+	emptyFile := testFormFile{Fieldname: "file"}
+	emptyPtrs := testFormFile{Fieldname: "ptrs"}
+	emptyValues := testFormFile{Fieldname: "values"}
+	// A part without a filename is a form value.
+	name := testFormFile{Fieldname: "name", Content: []byte("Jon")}
+
+	t.Run("ok, no file selected in any input", func(t *testing.T) {
+		var got target
+		err := bindMultipartFiles(t, &got, name, emptyFile, emptyPtrs, emptyPtrs, emptyValues)
+
+		assert.NoError(t, err)
+		assert.Equal(t, target{Name: "Jon"}, got)
+	})
+
+	t.Run("ok, file selected in another input", func(t *testing.T) {
+		file := createTestFormFile("file", "file.txt")
+
+		var got target
+		err := bindMultipartFiles(t, &got, name, file, emptyPtrs, emptyValues)
+
+		assert.NoError(t, err)
+		assert.Equal(t, "Jon", got.Name)
+		assertMultipartFileHeader(t, got.File, file)
+		assert.Nil(t, got.Ptrs)
+		assert.Nil(t, got.Values)
+	})
+
+	t.Run("ok, file selected in one of the inputs with the same name", func(t *testing.T) {
+		file := createTestFormFile("ptrs", "file.txt")
+
+		var got target
+		err := bindMultipartFiles(t, &got, emptyPtrs, file)
+
+		assert.NoError(t, err)
+		assert.Len(t, got.Ptrs, 1)
+		assertMultipartFileHeader(t, got.Ptrs[0], file)
+	})
+
+	t.Run("nok, text value for a file field", func(t *testing.T) {
+		for _, field := range []string{"file", "ptrs", "values"} {
+			var got target
+			err := bindMultipartFiles(t, &got, testFormFile{Fieldname: field, Content: []byte("text")})
+
+			assert.EqualError(t, err, "code=400, message=Bad Request, err="+field+": unknown type")
+		}
+
+		var got target
+		err := bindMultipartFiles(t, &got, emptyPtrs, testFormFile{Fieldname: "ptrs", Content: []byte("text")})
+		assert.EqualError(t, err, "code=400, message=Bad Request, err=ptrs: unknown type")
+	})
+}
+
 type testFormFile struct {
 	Fieldname string
 	Filename  string

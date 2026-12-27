@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -360,6 +361,12 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 			}
 		}
 
+		// Browsers submit a file input without a selected file as a part with an empty filename, which
+		// mime/multipart reports as an empty form value. No file was sent, so leave the field unset.
+		if isEmptyFileInput(structField.Type(), inputValue) {
+			continue
+		}
+
 		// NOTE: algorithm here is not particularly sophisticated. It probably does not work with absurd types like `**[]*int`
 		// but it is smart enough to handle niche cases like `*int`,`*[]string`,`[]*int` .
 
@@ -569,6 +576,15 @@ func isFieldMultipartFile(field reflect.Type) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// isEmptyFileInput reports whether a multipart file field received only empty form values.
+func isEmptyFileInput(field reflect.Type, values []string) bool {
+	if slices.ContainsFunc(values, func(value string) bool { return value != "" }) {
+		return false
+	}
+	ok, err := isFieldMultipartFile(field)
+	return ok && err == nil
 }
 
 func setMultipartFileHeaderTypes(structField reflect.Value, inputFieldName string, files map[string][]*multipart.FileHeader) bool {
