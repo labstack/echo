@@ -17,7 +17,8 @@ type RedirectConfig struct {
 	Skipper
 
 	// Status code to be used when redirecting the request.
-	// Optional. Default value http.StatusMovedPermanently.
+	// Optional. Default value http.StatusMovedPermanently. Valid values are
+	// between http.StatusMultipleChoices and http.StatusPermanentRedirect.
 	Code int
 
 	redirect redirectLogic
@@ -122,6 +123,9 @@ func (config RedirectConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 	}
 	if config.Code == 0 {
 		config.Code = http.StatusMovedPermanently
+	}
+	if config.Code < http.StatusMultipleChoices || config.Code > http.StatusPermanentRedirect {
+		return nil, errors.New("invalid redirect code for redirect middleware")
 	}
 	if config.redirect == nil {
 		return nil, errors.New("redirectConfig is missing redirect function")

@@ -6,6 +6,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -272,6 +273,15 @@ func TestNonWWWRedirectWithConfig(t *testing.T) {
 
 			assert.Equal(t, tc.expectStatusCode, res.Code)
 			assert.Equal(t, tc.expectLocation, res.Header().Get(echo.HeaderLocation))
+		})
+	}
+}
+
+func TestRedirectWithConfigRejectsInvalidCode(t *testing.T) {
+	for _, code := range []int{http.StatusOK, http.StatusMultipleChoices - 1, http.StatusPermanentRedirect + 1} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			_, err := (RedirectConfig{Code: code, redirect: redirectHTTPS}).ToMiddleware()
+			assert.EqualError(t, err, "invalid redirect code for redirect middleware")
 		})
 	}
 }
