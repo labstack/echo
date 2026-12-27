@@ -15,6 +15,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateExtractors(t *testing.T) {
@@ -645,4 +646,22 @@ func TestValuesFromForm(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValuesFromFormParsesMultipartBodyAfterParseForm(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("csrf", "token"))
+	require.NoError(t, writer.Close())
+
+	req := httptest.NewRequest(http.MethodPost, "/", &body)
+	req.Header.Set(echo.HeaderContentType, writer.FormDataContentType())
+	require.NoError(t, req.ParseForm())
+
+	c := echo.NewContext(req, httptest.NewRecorder(), echo.New())
+	values, source, err := valuesFromForm("csrf", 1)(c)
+
+	assert.NoError(t, err)
+	assert.Equal(t, ExtractorSourceForm, source)
+	assert.Equal(t, []string{"token"}, values)
 }
