@@ -73,36 +73,38 @@ func (sc StartConfig) Start(ctx stdContext.Context, h http.Handler) error {
 // If `certFile` or `keyFile` is `string` the values are treated as file paths.
 // If `certFile` or `keyFile` is `[]byte` the values are treated as the certificate or key as-is.
 // If `Listener` is set, StartTLS does not wrap or reconfigure it and does not mutate `TLSConfig`;
-// a caller-supplied TLS listener must already carry its own certificates.
+// a caller-supplied TLS listener must already carry its own certificates, and the certificate arguments are ignored.
 func (sc StartConfig) StartTLS(ctx stdContext.Context, h http.Handler, certFile, keyFile any) error {
-	certFs := sc.CertFilesystem
-	if certFs == nil {
-		certFs = os.DirFS(".")
-	}
-	cert, err := filepathOrContent(certFile, certFs)
-	if err != nil {
-		return err
-	}
-	key, err := filepathOrContent(keyFile, certFs)
-	if err != nil {
-		return err
-	}
-	cer, err := tls.X509KeyPair(cert, key)
-	if err != nil {
-		return err
-	}
-	if sc.TLSConfig == nil {
-		sc.TLSConfig = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			NextProtos: []string{"h2"},
-			//NextProtos: []string{"http/1.1"}, // Disallow "h2", allow http
+	if sc.Listener == nil {
+		certFs := sc.CertFilesystem
+		if certFs == nil {
+			certFs = os.DirFS(".")
 		}
-	} else {
-		// Clone performs a shallow copy of slice fields (e.g. Certificates), so replace
-		// Certificates with a fresh slice below rather than appending/mutating in place.
-		sc.TLSConfig = sc.TLSConfig.Clone()
+		cert, err := filepathOrContent(certFile, certFs)
+		if err != nil {
+			return err
+		}
+		key, err := filepathOrContent(keyFile, certFs)
+		if err != nil {
+			return err
+		}
+		cer, err := tls.X509KeyPair(cert, key)
+		if err != nil {
+			return err
+		}
+		if sc.TLSConfig == nil {
+			sc.TLSConfig = &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				NextProtos: []string{"h2"},
+				//NextProtos: []string{"http/1.1"}, // Disallow "h2", allow http
+			}
+		} else {
+			// Clone performs a shallow copy of slice fields (e.g. Certificates), so replace
+			// Certificates with a fresh slice below rather than appending/mutating in place.
+			sc.TLSConfig = sc.TLSConfig.Clone()
+		}
+		sc.TLSConfig.Certificates = []tls.Certificate{cer}
 	}
-	sc.TLSConfig.Certificates = []tls.Certificate{cer}
 	return sc.start(ctx, h)
 }
 

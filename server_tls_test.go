@@ -194,7 +194,9 @@ func TestStartConfig_StartTLS_CustomListenerCarriesOwnCerts(t *testing.T) {
 				addrChan <- addr.String()
 			},
 		}
-		errCh <- sc.StartTLS(ctx, e, "_fixture/certs/cert.pem", "_fixture/certs/key.pem")
+		// The listener already carries its certificate, so StartTLS must not require
+		// certificate arguments that it cannot use.
+		errCh <- sc.StartTLS(ctx, e, nil, nil)
 	}()
 
 	addr, err := waitForServerStart(addrChan, errCh)
