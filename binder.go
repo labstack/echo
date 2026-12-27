@@ -439,9 +439,15 @@ func (b *ValueBinder) bindWithDelimiter(sourceParam string, dest any, delimiter 
 		}
 		return b
 	}
-	tmpValues := make([]string, 0, len(values))
-	for _, v := range values {
-		tmpValues = append(tmpValues, strings.Split(v, delimiter)...)
+	var tmpValues []string
+	if len(values) == 1 {
+		// Split already returns a fresh slice, even when the delimiter is absent.
+		tmpValues = strings.Split(values[0], delimiter)
+	} else {
+		tmpValues = make([]string, 0, len(values))
+		for _, v := range values {
+			tmpValues = append(tmpValues, strings.Split(v, delimiter)...)
+		}
 	}
 
 	switch d := dest.(type) {

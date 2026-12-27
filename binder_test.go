@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -2635,6 +2636,43 @@ func TestValueBinder_BindWithDelimiter(t *testing.T) {
 				assert.EqualError(t, err, tc.expectError)
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestBindWithDelimiter_singleValue(t *testing.T) {
+	c := createTestContext("/search?tags=go,,web,&name=echo", nil, nil)
+	b := QueryParamsBinder(c)
+	var tags, name []string
+	assert.NoError(t, b.BindWithDelimiter("tags", &tags, ",").BindError())
+	assert.Equal(t, []string{"go", "", "web", ""}, tags)
+	assert.NoError(t, b.BindWithDelimiter("name", &name, ",").BindError())
+	assert.Equal(t, []string{"echo"}, name)
+	name[0] = "changed"
+	assert.Equal(t, "echo", c.QueryParam("name"))
+}
+
+func BenchmarkValueBinder_BindWithDelimiter(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{"single", "id=1", []int64{1}},
+		{"list", "id=1,2,3,4", []int64{1, 2, 3, 4}},
+		{"repeated", "id=1,2&id=3,4", []int64{1, 2, 3, 4}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			c := createTestContext("/search?"+tc.query, nil, nil)
+			c.QueryParams()
+			b.ReportAllocs()
+			for b.Loop() {
+				var ids []int64
+				err := QueryParamsBinder(c).BindWithDelimiter("id", &ids, ",").BindError()
+				if err != nil || !slices.Equal(ids, tc.want) {
+					b.Fatalf("got %v, error %v", ids, err)
+				}
 			}
 		})
 	}
