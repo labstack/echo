@@ -832,15 +832,6 @@ func TestEchoWrapMiddleware_RestoresResponse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := New()
 
-			var before, after http.ResponseWriter
-			e.Use(func(next HandlerFunc) HandlerFunc {
-				return func(c *Context) error {
-					before = c.Response()
-					err := next(c)
-					after = c.Response()
-					return err
-				}
-			})
 			e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					bw := &bufferedWriter{ResponseWriter: w}
@@ -860,7 +851,6 @@ func TestEchoWrapMiddleware_RestoresResponse(t *testing.T) {
 			status, body := request(http.MethodGet, tc.whenURL, e)
 			assert.Equal(t, tc.expectStatus, status)
 			assert.Equal(t, tc.expectBody, body)
-			assert.Same(t, before, after)
 		})
 	}
 }
@@ -906,6 +896,57 @@ func TestEchoWrapMiddleware_KeepsResponseCallbacksForErrors(t *testing.T) {
 			assert.Equal(t, []string{"before inner", "before outer", "after outer", "after inner"}, calls)
 		})
 	}
+}
+
+func TestEchoWrapMiddleware_CallbacksUseTheirResponse(t *testing.T) {
+	e := New()
+	calls := 0
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			if err == nil {
+				_, err = c.Response().Write([]byte("B"))
+			}
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler { return h }))
+	e.GET("/status", func(c *Context) error {
+		res, err := UnwrapResponse(c.Response())
+		assert.NoError(t, err)
+		res.Before(func() { res.Status = http.StatusUnauthorized })
+		return ErrForbidden
+	})
+	e.GET("/writes", func(c *Context) error {
+		res, err := UnwrapResponse(c.Response())
+		assert.NoError(t, err)
+		res.After(func() { calls++ })
+		return c.String(http.StatusOK, "A")
+	})
+
+	status, _ := request(http.MethodGet, "/status", e)
+	assert.Equal(t, http.StatusUnauthorized, status)
+
+	_, body := request(http.MethodGet, "/writes", e)
+	assert.Equal(t, "AB", body)
+	assert.Equal(t, 2, calls)
+}
+
+func TestEchoWrapMiddleware_ResponseSentByMiddleware(t *testing.T) {
+	e := New()
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(&bufferedWriter{ResponseWriter: w}, r)
+			http.Error(w, "sent by the middleware", http.StatusServiceUnavailable)
+		})
+	}))
+	e.GET("/", func(c *Context) error {
+		return ErrForbidden
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "sent by the middleware\n", body)
 }
 
 func TestEchoConnect(t *testing.T) {

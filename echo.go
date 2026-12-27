@@ -940,19 +940,18 @@ func WrapMiddleware(m func(http.Handler) http.Handler) MiddlewareFunc {
 				req.SetPathValue(p.Name, p.Value)
 			}
 
-			// The writer passed to the wrapped handler belongs to m and may not be usable after m returns.
-			// Restore the original, so that the error handler does not write to it.
 			original := c.Response()
 			var wrapped *Response
 			defer func() {
-				c.SetResponse(original)
-				if wrapped == nil || wrapped.Committed {
+				if wrapped == nil {
 					return
 				}
-				// Nothing is written yet. Keep the Before and After callbacks for the error response.
-				if res, _ := UnwrapResponse(original); res != nil {
-					res.beforeFuncs = append(wrapped.beforeFuncs, res.beforeFuncs...)
-					res.afterFuncs = append(res.afterFuncs, wrapped.afterFuncs...)
+				// The writer it has belongs to m and may not be usable after m returns.
+				wrapped.ResponseWriter = original
+				if res, _ := UnwrapResponse(original); res != nil && res.Committed && !wrapped.Committed {
+					// m sent a response on its own.
+					wrapped.Status = res.Status
+					wrapped.Committed = true
 				}
 			}()
 
