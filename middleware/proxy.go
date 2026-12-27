@@ -454,6 +454,9 @@ func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig, clientIP, 
 		if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "operation was canceled") {
 			httpError := echo.NewHTTPError(StatusCodeContextCanceled, "client closed connection").Wrap(err)
 			c.Set("_error", httpError)
+		} else if errors.Is(err, echo.ErrStatusRequestEntityTooLarge) {
+			// Reading the request body failed, because BodyLimit or Decompress stopped it. The target is not at fault.
+			c.Set("_error", echo.ErrStatusRequestEntityTooLarge.Wrap(err))
 		} else {
 			httpError := echo.NewHTTPError(
 				http.StatusBadGateway,

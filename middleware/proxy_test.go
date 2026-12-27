@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -438,6 +439,70 @@ func TestProxyError(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	assert.Equal(t, "/api/users", req.URL.Path)
 	assert.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+func TestProxyRequestBodyTooLarge(t *testing.T) {
+	gzipped := new(bytes.Buffer)
+	gw := gzip.NewWriter(gzipped)
+	_, err := gw.Write(make([]byte, 5000))
+	assert.NoError(t, err)
+	assert.NoError(t, gw.Close())
+
+	var testCases = []struct {
+		name            string
+		givenMiddleware echo.MiddlewareFunc
+		whenBody        []byte
+		whenEncoding    string
+	}{
+		{
+			name:            "nok, BodyLimit",
+			givenMiddleware: BodyLimit(1000),
+			whenBody:        make([]byte, 5000),
+		},
+		{
+			name:            "nok, Decompress",
+			givenMiddleware: DecompressWithConfig(DecompressConfig{MaxDecompressedSize: 1000}),
+			whenBody:        gzipped.Bytes(),
+			whenEncoding:    GZIPEncoding,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer upstream.Close()
+			target, err := url.Parse(upstream.URL)
+			assert.NoError(t, err)
+
+			attempts := 0
+			e := echo.New()
+			e.Use(tc.givenMiddleware)
+			e.Use(ProxyWithConfig(ProxyConfig{
+				Balancer:   NewRoundRobinBalancer([]*ProxyTarget{{URL: target}}),
+				RetryCount: 1,
+				Transport: proxyRetryBodyTransport(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					return http.DefaultTransport.RoundTrip(req)
+				}),
+			}))
+
+			req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(tc.whenBody))
+			req.ContentLength = -1 // chunked request, the size is known only after reading the body
+			if tc.whenEncoding != "" {
+				req.Header.Set(echo.HeaderContentEncoding, tc.whenEncoding)
+			}
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+			assert.Equal(t, 1, attempts)
+		})
+	}
 }
 
 func TestClientCancelConnectionResultsHTTPCode499(t *testing.T) {
