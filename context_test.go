@@ -1861,6 +1861,28 @@ func TestContext_IsWebSocket(t *testing.T) {
 			},
 			assert.False,
 		},
+		{
+			&Context{
+				request: &http.Request{
+					Header: http.Header{
+						HeaderUpgrade:    []string{"websocket"},
+						HeaderConnection: []string{"keep-alive", "other, Upgrade"},
+					},
+				},
+			},
+			assert.True,
+		},
+		{
+			&Context{
+				request: &http.Request{
+					Header: http.Header{
+						HeaderUpgrade:    []string{"websocket"},
+						HeaderConnection: []string{"NoUpgrade"},
+					},
+				},
+			},
+			assert.False,
+		},
 	}
 
 	for i, tt := range tests {
