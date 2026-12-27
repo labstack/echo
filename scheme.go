@@ -101,7 +101,7 @@ func schemeFromHeaders(req *http.Request) string {
 	// When X-Forwarded-Proto is present it is the only header used: a trusted proxy sets it, and the other headers
 	// might be client-supplied values that the proxy did not remove. With several values (repeated header lines or a
 	// comma-separated list) the last one was added by the nearest proxy.
-	if values := req.Header.Values(HeaderXForwardedProto); len(values) > 0 && values[len(values)-1] != "" {
+	if values := req.Header.Values(HeaderXForwardedProto); hasNonEmptyValue(values) {
 		last := values[len(values)-1]
 		if i := strings.LastIndexByte(last, ','); i != -1 {
 			last = last[i+1:]
@@ -121,6 +121,17 @@ func schemeFromHeaders(req *http.Request) string {
 		return scheme
 	}
 	return "http"
+}
+
+// hasNonEmptyValue reports whether values contains at least one non-empty field line. An empty line appended
+// to several X-Forwarded-Proto lines must not hand the decision back to the other forwarding headers.
+func hasNonEmptyValue(values []string) bool {
+	for _, value := range values {
+		if value != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // canonicalProto returns the lowercase form of proto if it is `http`, `https`, `ws` or `wss` (in any case).

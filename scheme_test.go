@@ -214,6 +214,49 @@ func TestLegacySchemeExtractor(t *testing.T) {
 	}
 }
 
+func TestExtractSchemeFromHeaders_XForwardedProtoWithEmptyLine(t *testing.T) {
+	var testCases = []struct {
+		name          string
+		givenProto    []string
+		givenFallback http.Header
+		expect        string
+	}{
+		{
+			name:          "trailing empty X-Forwarded-Proto line blocks fallback headers",
+			givenProto:    []string{"http", ""},
+			givenFallback: http.Header{HeaderXForwardedSsl: []string{"on"}},
+			expect:        "http",
+		},
+		{
+			name:          "leading empty X-Forwarded-Proto line still uses the last value",
+			givenProto:    []string{"", "https"},
+			givenFallback: http.Header{HeaderXForwardedSsl: []string{"off"}},
+			expect:        "https",
+		},
+		{
+			name:          "only empty X-Forwarded-Proto lines fall back to the other headers",
+			givenProto:    []string{"", ""},
+			givenFallback: http.Header{HeaderXForwardedSsl: []string{"on"}},
+			expect:        "https",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "10.0.0.1:1234"
+			for _, value := range tc.givenProto {
+				req.Header.Add(HeaderXForwardedProto, value)
+			}
+			for key, values := range tc.givenFallback {
+				req.Header[key] = values
+			}
+
+			assert.Equal(t, tc.expect, ExtractSchemeFromHeaders()(req))
+		})
+	}
+}
+
 func TestContext_Scheme_usesEchoSchemeExtractor(t *testing.T) {
 	e := New()
 	e.SchemeExtractor = LegacySchemeExtractor()
