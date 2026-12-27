@@ -940,9 +940,10 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		path = req.URL.RawPath
 	}
 	var (
-		currentNode           = r.tree // root as current node
-		previousBestMatchNode *node
-		matchedRouteMethod    *routeMethod
+		currentNode             = r.tree // root as current node
+		previousBestMatchNode   *node
+		previousBestMatchValues PathValues
+		matchedRouteMethod      *routeMethod
 		// search stores the remaining path to check for match. By each iteration we move from start of path to end of the path
 		// and search value gets shorter and shorter.
 		search      = path
@@ -1104,6 +1105,30 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 			}
 		}
 
+		// A parameter after an earlier path component can have more specific
+		// children and still be a valid handler for the remainder of the path. The
+		// normal parameter match stops at the next slash while it explores those
+		// children, so when all of them fail, give the parameter handler the rest of
+		// the path before backtracking to its parent. This preserves the
+		// more-specific route precedence while allowing routes such as
+		// /:first/:rest to match /a/b/c when a deeper child route does not match.
+		if currentNode.kind == paramKind && currentNode.isHandler && paramIndex > 1 && search != "" {
+			pathValues[paramIndex-1].Value += search
+			searchIndex += len(search)
+			search = ""
+			if h := currentNode.methods.find(req.Method, true, r.autoHandleHEAD); h != nil {
+				matchedRouteMethod = h
+				break
+			}
+			if previousBestMatchNode == nil {
+				previousBestMatchNode = currentNode
+				// Backtracking clears these values while looking for a matching method.
+				if currentNode.methods.notFoundHandler != nil {
+					previousBestMatchValues = slices.Clone(pathValues[:paramIndex])
+				}
+			}
+		}
+
 		// Let's backtrack to the first possible alternative node of the decision path
 		nk, ok := backtrackToNextNodeKind(anyKind)
 	Backtracked:
@@ -1161,6 +1186,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		// use previous match as basis. although we have no matching handler we have path match.
 		// so we can send http.StatusMethodNotAllowed (405) instead of http.StatusNotFound (404)
 		currentNode = previousBestMatchNode
+		copy(pathValues, previousBestMatchValues)
 
 		rPath = currentNode.originalPath
 		rInfo = notFoundRouteInfo
