@@ -1214,6 +1214,28 @@ func TestRouteMultiLevelBacktracking2(t *testing.T) {
 	}
 }
 
+func TestRouterBacktrackingParamNotFound(t *testing.T) {
+	e := New()
+	e.GET("/:a/:b", handlerFunc)
+	e.GET("/:a/:b/known", handlerFunc)
+	e.RouteNotFound("/:a/:b", func(c *Context) error {
+		return c.String(http.StatusNotFound, c.Param("a")+" "+c.Param("b"))
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/x/y/nope", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "x y/nope", rec.Body.String())
+
+	e.POST("/*", func(c *Context) error {
+		return c.String(http.StatusOK, c.Param("*"))
+	})
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/x/y/nope", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "x/y/nope", rec.Body.String())
+}
+
 func TestRouterBacktrackingFromMultipleParamKinds(t *testing.T) {
 	e := New()
 
@@ -1251,17 +1273,17 @@ func TestRouterBacktrackingFromMultipleParamKinds(t *testing.T) {
 				"2": "second-new",
 			},
 		},
-		{ // FIXME: should match `/:1/:2` when backtracking in tree. this 1 level backtracking fails even with old implementation
+		{
 			name:        "route /first/second/ to /:1/:2",
-			whenURL:     "/first/second/",                        /// <-- slash at the end is problematic
-			expectRoute: "/*",                                    // "/:1/:2",
-			expectParam: map[string]string{"*": "first/second/"}, // map[string]string{"1": "first", "2": "second/"},
+			whenURL:     "/first/second/", /// <-- slash at the end is problematic
+			expectRoute: "/:1/:2",
+			expectParam: map[string]string{"1": "first", "2": "second/"},
 		},
-		{ // FIXME: should match `/:1/:2`. same backtracking problem. when backtracking is at `/:1/:2` during backtracking this node should be match as it has executable handler
+		{
 			name:        "route /first/second/third/fourth/fifth/nope to /:1/:2",
 			whenURL:     "/first/second/third/fourth/fifth/nope",
-			expectRoute: "/*",                                                           // "/:1/:2",
-			expectParam: map[string]string{"*": "first/second/third/fourth/fifth/nope"}, // map[string]string{"1": "first", "2": "second/third/fourth/fifth/nope"},
+			expectRoute: "/:1/:2",
+			expectParam: map[string]string{"1": "first", "2": "second/third/fourth/fifth/nope"},
 		},
 	}
 
