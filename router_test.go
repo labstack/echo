@@ -3196,6 +3196,28 @@ func TestDefaultRouter_Remove(t *testing.T) {
 	}
 }
 
+func TestDefaultRouter_RemoveRawPath(t *testing.T) {
+	for _, rawPath := range []string{"things", ""} {
+		path := "/" + rawPath
+		t.Run("GET "+path, func(t *testing.T) {
+			e := New()
+			keep := e.GET("/users", handlerFunc)
+			e.GET(rawPath, handlerFunc)
+
+			assert.NoError(t, e.Router().Remove(http.MethodGet, path))
+			assert.Equal(t, Routes{keep}, e.Router().Routes())
+
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			assert.Equal(t, http.StatusNotFound, rec.Code)
+
+			rec = httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users", nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
+		})
+	}
+}
+
 func TestDefaultRouter_RemoveCustomMethod(t *testing.T) {
 	e := New()
 	e.Add("PURGE", "/cache", handlerFunc)
