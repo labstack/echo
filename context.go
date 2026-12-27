@@ -200,11 +200,20 @@ func (c *Context) IsTLS() bool {
 	return c.request.TLS != nil
 }
 
-// IsWebSocket returns true if HTTP connection is WebSocket otherwise false.
+// IsWebSocket reports whether the request headers indicate a WebSocket upgrade.
 func (c *Context) IsWebSocket() bool {
-	upgrade := c.request.Header.Get(HeaderUpgrade)
-	connection := c.request.Header.Get(HeaderConnection)
-	return strings.EqualFold(upgrade, "websocket") && strings.Contains(strings.ToLower(connection), "upgrade")
+	if !strings.EqualFold(c.request.Header.Get(HeaderUpgrade), "websocket") {
+		return false
+	}
+
+	for _, value := range c.request.Header.Values(HeaderConnection) {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Scheme returns the protocol scheme in lowercase: `http` or `https`, or `ws` or `wss` when a trusted proxy reports
