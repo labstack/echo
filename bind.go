@@ -49,11 +49,13 @@ type bindMultipleUnmarshaler interface {
 	UnmarshalParams(params []string) error
 }
 
-// BindPathValues binds path parameter values to bindable object
+// BindPathValues binds path parameters to target. For repeated names, scalar
+// fields use the first value like Context.Param, and slices receive all values
+// in path order.
 func BindPathValues(c *Context, target any) error {
 	params := map[string][]string{}
 	for _, param := range c.PathValues() {
-		params[param.Name] = []string{param.Value}
+		params[param.Name] = append(params[param.Name], param.Value)
 	}
 	if err := bindData(target, params, "param", nil); err != nil {
 		return ErrBadRequest.Wrap(err)

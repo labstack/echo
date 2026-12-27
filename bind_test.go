@@ -722,6 +722,32 @@ func TestBindbindData(t *testing.T) {
 	assert.Equal(t, "", ts.cantSet)
 }
 
+func TestBindPathValuesRepeatedName(t *testing.T) {
+	e := New()
+	e.Group("/folders/:id").GET("/children/:id", func(c *Context) error {
+		var dest struct {
+			First string `param:"id"`
+			IDs   []int  `param:"id"`
+		}
+		if err := c.Bind(&dest); err != nil {
+			return err
+		}
+		assert.Equal(t, c.Param("id"), dest.First)
+		assert.Equal(t, []int{12, 34}, dest.IDs)
+
+		var values map[string][]string
+		if err := BindPathValues(c, &values); err != nil {
+			return err
+		}
+		assert.Equal(t, []string{"12", "34"}, values["id"])
+		return c.NoContent(http.StatusNoContent)
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/folders/12/children/34", nil))
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
 func TestBindParam(t *testing.T) {
 	e := New()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
