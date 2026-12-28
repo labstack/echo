@@ -302,7 +302,7 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			// upstream, into a path the router never matched, bypassing route and group middleware such as
 			// authentication (GHSA-w5j2-g3fc-pwr6). Before routing (Echo#Pre) there is nothing to bypass.
 			routed := isRouted(c)
-			if routed && hasDotSegment(req.URL.Path) {
+			if routed && hasDotOrEmptySegment(req.URL.Path) {
 				return config.ErrorHandler(c, echo.ErrBadRequest)
 			}
 			if err := rewriteURL(rewriteRules, req, routed); err != nil {

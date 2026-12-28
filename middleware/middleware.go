@@ -177,7 +177,7 @@ func setRewriteTargetLiterally(req *http.Request, target string) error {
 	target, _, _ = strings.Cut(target, "#") // a fragment is never sent, as with req.URL.Parse
 	rawPath, rawQuery, _ := strings.Cut(target, "?")
 	decoded, err := url.PathUnescape(rawPath)
-	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") || hasDotSegment(decoded) {
+	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") || hasDotOrEmptySegment(decoded) {
 		return echo.ErrBadRequest
 	}
 	u := *req.URL
@@ -192,16 +192,6 @@ func setRewriteTargetLiterally(req *http.Request, target string) error {
 	u.RawFragment = ""
 	req.URL = &u
 	return nil
-}
-
-// hasDotSegment reports whether decoded URL path p has a "." or ".." segment.
-func hasDotSegment(p string) bool {
-	for segment := range strings.SplitSeq(p, "/") {
-		if segment == "." || segment == ".." {
-			return true
-		}
-	}
-	return false
 }
 
 // isRouted reports whether the router has already chosen a route for c. A router miss sets the not-found route.

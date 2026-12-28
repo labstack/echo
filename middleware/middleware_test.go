@@ -97,6 +97,34 @@ func TestRewriteURL(t *testing.T) {
 	}
 }
 
+func TestRewriteURL_DotSegmentBackslash(t *testing.T) {
+	rules := orderedRewriteRules(regexRewriteRules(map[*regexp.Regexp]string{
+		regexp.MustCompile("^/api/(.*)$"): "/$1",
+	}))
+	var testCases = []struct {
+		whenURL   string
+		expectErr bool
+	}{
+		{whenURL: "/api/..\\admin", expectErr: true},     // backslash traversal
+		{whenURL: "/api/foo\\..\\..\\admin", expectErr: true}, // multiple backslash traversal
+		{whenURL: "/api/x/%5c..%5cadmin", expectErr: true}, // encoded backslash traversal
+		{whenURL: "/api/../admin", expectErr: true},       // slash traversal still rejected
+		{whenURL: "/api/dir\\file.txt", expectErr: false},  // legitimate backslash in segment
+		{whenURL: "/api/users", expectErr: false},          // normal request still works
+	}
+	for _, tc := range testCases {
+		t.Run(tc.whenURL, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.whenURL, nil)
+			err := rewriteURL(rules, req, true) // routed: target applied literally and validated
+			if tc.expectErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 type testResponseWriterNoFlushHijack struct {
 }
 
