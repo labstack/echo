@@ -791,6 +791,223 @@ func TestEchoWrapMiddleware(t *testing.T) {
 	assert.Equal(t, "/:id", actualPattern)
 }
 
+// bufferedWriter keeps the body in memory until its middleware returns, like net/http compression middlewares do.
+type bufferedWriter struct {
+	http.ResponseWriter
+	buf bytes.Buffer
+}
+
+func (w *bufferedWriter) Write(b []byte) (int, error) {
+	return w.buf.Write(b)
+}
+
+func TestEchoWrapMiddleware_RestoresResponse(t *testing.T) {
+	var testCases = []struct {
+		name         string
+		whenURL      string
+		expectStatus int
+		expectBody   string
+	}{
+		{
+			name:         "ok, body is written by the wrapped middleware",
+			whenURL:      "/ok",
+			expectStatus: http.StatusOK,
+			expectBody:   "OK",
+		},
+		{
+			name:         "nok, handler error reaches the client",
+			whenURL:      "/forbidden",
+			expectStatus: http.StatusForbidden,
+			expectBody:   `{"message":"no access"}` + "\n",
+		},
+		{
+			name:         "nok, not found error reaches the client",
+			whenURL:      "/missing",
+			expectStatus: http.StatusNotFound,
+			expectBody:   `{"message":"Not Found"}` + "\n",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New()
+
+			e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					bw := &bufferedWriter{ResponseWriter: w}
+					h.ServeHTTP(bw, r)
+					if bw.buf.Len() > 0 {
+						_, _ = w.Write(bw.buf.Bytes())
+					}
+				})
+			}))
+			e.GET("/ok", func(c *Context) error {
+				return c.String(http.StatusOK, "OK")
+			})
+			e.GET("/forbidden", func(c *Context) error {
+				return NewHTTPError(http.StatusForbidden, "no access")
+			})
+
+			status, body := request(http.MethodGet, tc.whenURL, e)
+			assert.Equal(t, tc.expectStatus, status)
+			assert.Equal(t, tc.expectBody, body)
+		})
+	}
+}
+
+func TestEchoWrapMiddleware_KeepsResponseCallbacksForErrors(t *testing.T) {
+	var testCases = []struct {
+		name       string
+		whenError  error
+		expectBody string
+	}{
+		{name: "ok", expectBody: "OK"},
+		{name: "nok, handler error", whenError: ErrForbidden, expectBody: `{"message":"Forbidden"}` + "\n"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New()
+
+			var calls []string
+			register := func(name string) MiddlewareFunc {
+				return func(next HandlerFunc) HandlerFunc {
+					return func(c *Context) error {
+						res, err := UnwrapResponse(c.Response())
+						assert.NoError(t, err)
+						res.Before(func() { calls = append(calls, "before "+name) })
+						res.After(func() { calls = append(calls, "after "+name) })
+						return next(c)
+					}
+				}
+			}
+			e.Use(register("outer"))
+			e.Use(WrapMiddleware(func(h http.Handler) http.Handler { return h }))
+			e.Use(register("inner"))
+			e.GET("/", func(c *Context) error {
+				if tc.whenError != nil {
+					return tc.whenError
+				}
+				return c.String(http.StatusOK, "OK")
+			})
+
+			_, body := request(http.MethodGet, "/", e)
+			assert.Equal(t, tc.expectBody, body)
+			assert.Equal(t, []string{"before inner", "before outer", "after outer", "after inner"}, calls)
+		})
+	}
+}
+
+func TestEchoWrapMiddleware_CallbacksUseTheirResponse(t *testing.T) {
+	e := New()
+	calls := 0
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			if err == nil {
+				_, err = c.Response().Write([]byte("B"))
+			}
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler { return h }))
+	e.GET("/status", func(c *Context) error {
+		res, err := UnwrapResponse(c.Response())
+		assert.NoError(t, err)
+		res.Before(func() { res.Status = http.StatusUnauthorized })
+		return ErrForbidden
+	})
+	e.GET("/writes", func(c *Context) error {
+		res, err := UnwrapResponse(c.Response())
+		assert.NoError(t, err)
+		res.After(func() { calls++ })
+		return c.String(http.StatusOK, "A")
+	})
+
+	status, _ := request(http.MethodGet, "/status", e)
+	assert.Equal(t, http.StatusUnauthorized, status)
+
+	_, body := request(http.MethodGet, "/writes", e)
+	assert.Equal(t, "AB", body)
+	assert.Equal(t, 2, calls)
+}
+
+func TestEchoWrapMiddleware_ResponseSentByMiddleware(t *testing.T) {
+	e := New()
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(&bufferedWriter{ResponseWriter: w}, r)
+			http.Error(w, "sent by the middleware", http.StatusServiceUnavailable)
+		})
+	}))
+	e.GET("/", func(c *Context) error {
+		return ErrForbidden
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "sent by the middleware\n", body)
+}
+
+func TestEchoWrapMiddleware_ResponseSentByOuterMiddleware(t *testing.T) {
+	e := New()
+	var committed bool
+	var size int64
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			res, unwrapErr := UnwrapResponse(c.Response())
+			assert.NoError(t, unwrapErr)
+			committed, size = res.Committed, res.Size
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(&bufferedWriter{ResponseWriter: w}, r)
+			http.Error(w, "sent by the middleware", http.StatusServiceUnavailable)
+		})
+	}))
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler { return h }))
+	e.GET("/", func(c *Context) error {
+		return ErrForbidden
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "sent by the middleware\n", body)
+	assert.True(t, committed)
+	assert.Equal(t, int64(len(body)), size)
+}
+
+func TestEchoWrapMiddleware_WriteAfterTimeout(t *testing.T) {
+	e := New()
+	timedOut := make(chan struct{})
+	writeErr := make(chan error, 1)
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			close(timedOut)
+			assert.ErrorIs(t, <-writeErr, http.ErrHandlerTimeout)
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.TimeoutHandler(h, 10*time.Millisecond, "timeout")
+	}))
+	e.GET("/", func(c *Context) error {
+		res := c.Response()
+		<-timedOut
+		_, err := res.Write([]byte("late"))
+		writeErr <- err
+		return err
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "timeout", body)
+}
+
 func TestEchoConnect(t *testing.T) {
 	e := New()
 
