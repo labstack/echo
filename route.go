@@ -4,7 +4,6 @@
 package echo
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"reflect"
@@ -79,30 +78,33 @@ func (r RouteInfo) Clone() RouteInfo {
 	}
 }
 
-// Reverse reverses route to URL string by replacing path parameters with given params values.
+// Reverse substitutes path parameters and wildcards in order. Missing values
+// leave their placeholders in the URL. For example, "/users/:id/*" with
+// values 42 and "files/report" becomes "/users/42/files/report".
 func (r RouteInfo) Reverse(pathValues ...any) string {
-	uri := new(bytes.Buffer)
+	var uri strings.Builder
+	uri.Grow(len(r.Path))
 	nextValue := 0
 	walkRoutePath(r.Path, func(part routePathPart) {
 		switch part.kind {
 		case staticKind:
 			uri.WriteString(part.value)
-		case paramKind:
+		case paramKind, anyKind:
 			if nextValue < len(pathValues) {
-				fmt.Fprint(uri, pathValues[nextValue])
+				value := pathValues[nextValue]
 				nextValue++
-			} else {
-				// placeholder for a missing value. An escaped colon in a param name is written without its backslash.
+				if s, ok := value.(string); ok {
+					uri.WriteString(s)
+				} else {
+					uri.WriteString(fmt.Sprint(value))
+				}
+				return
+			}
+			// Keep placeholders for missing values, unescaping literal colons.
+			if part.kind == paramKind {
 				uri.WriteByte(paramLabel)
-				uri.WriteString(strings.ReplaceAll(part.value, `\:`, ":"))
 			}
-		case anyKind:
-			if nextValue < len(pathValues) {
-				fmt.Fprint(uri, pathValues[nextValue])
-				nextValue++
-			} else {
-				uri.WriteString(strings.ReplaceAll(part.value, `\:`, ":"))
-			}
+			uri.WriteString(strings.ReplaceAll(part.value, `\:`, ":"))
 		}
 	})
 	return uri.String()

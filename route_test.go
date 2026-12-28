@@ -502,3 +502,29 @@ func TestRouteInfo_Reverse(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteInfoReverseMixedValues(t *testing.T) {
+	r := RouteInfo{Path: "/teams/:team/builds/:id/*"}
+	assert.Equal(t, "/teams/製品/builds/42/logs/build.txt", r.Reverse("製品", 42, "logs/build.txt"))
+	assert.Equal(t, "/teams/abc/builds/42/*", r.Reverse("abc", 42))
+}
+
+func BenchmarkRouteInfoReverse(b *testing.B) {
+	r := RouteInfo{Path: "/teams/:team/projects/:project/builds/:id"}
+	for _, tc := range []struct {
+		name string
+		id   any
+	}{
+		{"StringID", "2048"},
+		{"IntID", 2048},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := r.Reverse("acme", "portal", tc.id); got != "/teams/acme/projects/portal/builds/2048" {
+					b.Fatal(got)
+				}
+			}
+		})
+	}
+}
