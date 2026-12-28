@@ -237,7 +237,11 @@ func stripPort(hostPort string) string {
 	host, _, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		// no port present; strip any surrounding brackets for bare IPv6
-		return strings.ReplaceAll(strings.ReplaceAll(hostPort, "[", ""), "]", "")
+		if strings.HasPrefix(hostPort, "[") &&
+			strings.HasSuffix(hostPort, "]") {
+			return hostPort[1 : len(hostPort)-1]
+		}
+		return hostPort
 	}
 	return host
 }
