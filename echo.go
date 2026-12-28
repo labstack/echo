@@ -941,28 +941,47 @@ func WrapMiddleware(m func(http.Handler) http.Handler) MiddlewareFunc {
 			}
 
 			original := c.Response()
-			var wrapped *Response
+			var nextErr error
+			var finished atomic.Pointer[Response] // set when next returns
 			defer func() {
+				wrapped := finished.Load()
 				if wrapped == nil {
+					// next was not called, or it is still running after a timeout and must not use the original writer.
 					return
 				}
+				err = nextErr
 				// The writer it has belongs to m and may not be usable after m returns.
 				wrapped.ResponseWriter = original
-				if res, _ := UnwrapResponse(original); res != nil && res.Committed && !wrapped.Committed {
-					// m sent a response on its own.
-					wrapped.Status = res.Status
-					wrapped.Committed = true
+				if res, _ := UnwrapResponse(original); res != nil && res.Committed {
+					markCommitted(c.Response(), res)
 				}
 			}()
 
 			m(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.SetRequest(r)
-				wrapped = NewResponse(w, c.echo.Logger)
+				wrapped := NewResponse(w, c.echo.Logger)
 				c.SetResponse(wrapped)
-				err = next(c)
+				defer finished.Store(wrapped)
+				nextErr = next(c)
 			})).ServeHTTP(original, req)
 			return
 		}
+	}
+}
+
+// markCommitted copies the state of res, which has been sent, to the uncommitted responses between rw and res.
+func markCommitted(rw http.ResponseWriter, res *Response) {
+	for {
+		r, err := UnwrapResponse(rw)
+		if err != nil || r == res {
+			return
+		}
+		if !r.Committed {
+			r.Status = res.Status
+			r.Size = res.Size
+			r.Committed = true
+		}
+		rw = r.ResponseWriter
 	}
 }
 

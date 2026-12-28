@@ -949,6 +949,65 @@ func TestEchoWrapMiddleware_ResponseSentByMiddleware(t *testing.T) {
 	assert.Equal(t, "sent by the middleware\n", body)
 }
 
+func TestEchoWrapMiddleware_ResponseSentByOuterMiddleware(t *testing.T) {
+	e := New()
+	var committed bool
+	var size int64
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			res, unwrapErr := UnwrapResponse(c.Response())
+			assert.NoError(t, unwrapErr)
+			committed, size = res.Committed, res.Size
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(&bufferedWriter{ResponseWriter: w}, r)
+			http.Error(w, "sent by the middleware", http.StatusServiceUnavailable)
+		})
+	}))
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler { return h }))
+	e.GET("/", func(c *Context) error {
+		return ErrForbidden
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "sent by the middleware\n", body)
+	assert.True(t, committed)
+	assert.Equal(t, int64(len(body)), size)
+}
+
+func TestEchoWrapMiddleware_WriteAfterTimeout(t *testing.T) {
+	e := New()
+	timedOut := make(chan struct{})
+	writeErr := make(chan error, 1)
+	e.Use(func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			err := next(c)
+			close(timedOut)
+			assert.ErrorIs(t, <-writeErr, http.ErrHandlerTimeout)
+			return err
+		}
+	})
+	e.Use(WrapMiddleware(func(h http.Handler) http.Handler {
+		return http.TimeoutHandler(h, 10*time.Millisecond, "timeout")
+	}))
+	e.GET("/", func(c *Context) error {
+		res := c.Response()
+		<-timedOut
+		_, err := res.Write([]byte("late"))
+		writeErr <- err
+		return err
+	})
+
+	status, body := request(http.MethodGet, "/", e)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "timeout", body)
+}
+
 func TestEchoConnect(t *testing.T) {
 	e := New()
 
