@@ -681,6 +681,36 @@ func TestExtractIPFromRealIPHeader(t *testing.T) {
 			},
 			expectIP: "2001:db8::1",
 		},
+		{
+			name: "request is from trusted proxy forwarding malformed double-bracketed IPv6 in X-Real-Ip, falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"[[2001:db8::1]]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
+		},
+		{
+			name: "request is from trusted proxy forwarding unclosed-bracket IPv6 in X-Real-Ip, falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"[2001:db8::1"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
+		},
+		{
+			name: "request is from trusted proxy forwarding IP with misplaced bracket in X-Real-Ip, falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.[5]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -845,6 +875,36 @@ func TestExtractIPFromXFFHeader(t *testing.T) {
 				RemoteAddr: "127.0.0.1:8080",
 			},
 			expectIP: "2001:db8::1",
+		},
+		{
+			name: "XFF value with malformed double-bracketed IPv6 falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"[[2001:db8::1]]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
+		},
+		{
+			name: "XFF value with unclosed-bracket IPv6 falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"[2001:db8::1"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
+		},
+		{
+			name: "XFF value with IP and misplaced bracket falls back to direct IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.[5]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "127.0.0.1",
 		},
 	}
 
