@@ -661,6 +661,26 @@ func TestExtractIPFromRealIPHeader(t *testing.T) {
 			},
 			expectIP: "203.0.113.5",
 		},
+		{
+			name: "request is from trusted proxy forwarding bracketed bare IPv6 in X-Real-Ip",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"[2001:db8::1]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
+		},
+		{
+			name: "request is from trusted proxy forwarding bare IPv6 in X-Real-Ip",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"2001:db8::1"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -805,6 +825,26 @@ func TestExtractIPFromXFFHeader(t *testing.T) {
 				RemoteAddr: "127.0.0.1:8080",
 			},
 			expectIP: "203.0.113.5",
+		},
+		{
+			name: "XFF value with bracketed bare IPv6 extracts IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"[2001:db8::1]"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
+		},
+		{
+			name: "XFF value with bare IPv6 extracts IP",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"2001:db8::1"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
 		},
 	}
 
