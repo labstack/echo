@@ -631,6 +631,36 @@ func TestExtractIPFromRealIPHeader(t *testing.T) {
 			},
 			expectIP: "198.51.100.22",
 		},
+		{
+			name: "request is from trusted proxy forwarding IPv4 with port in X-Real-Ip",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.5:8080"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "203.0.113.5",
+		},
+		{
+			name: "request is from trusted proxy forwarding IPv6 with port in X-Real-Ip",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"[2001:db8::1]:8080"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
+		},
+		{
+			name: "request is from trusted proxy forwarding IPv4 with non-numeric port in X-Real-Ip, extracts IP without port",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.5:notaport"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "203.0.113.5",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -745,6 +775,36 @@ func TestExtractIPFromXFFHeader(t *testing.T) {
 				RemoteAddr: "[fe80::1]:8080", // IP of proxy upstream of our APP
 			},
 			expectIP: "2001:db8:2::100:100", // this is first trusted IP in XFF chain
+		},
+		{
+			name: "XFF value with IPv4 and port extracts IP without port",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.5:8080"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "203.0.113.5",
+		},
+		{
+			name: "XFF value with IPv6 and port extracts IP without port",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"[2001:db8::1]:8080"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "2001:db8::1",
+		},
+		{
+			name: "XFF value with IPv4 and non-numeric port extracts IP without port",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.5:notaport"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "203.0.113.5",
 		},
 	}
 
