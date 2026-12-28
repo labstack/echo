@@ -21,10 +21,12 @@ func TrimNewlineEnd(bytes []byte) []byte {
 	return bytes
 }
 
-// LoadBytes is helper to load file contents relative to current (where test file is) package
-// directory.
+// LoadBytes loads a file relative to the calling test file's directory.
+// When the source path is not absolute (for example with -trimpath), it uses
+// the test process's working directory, normally the package directory.
 func LoadBytes(t *testing.T, name string, opts ...loadBytesOpts) []byte {
-	bytes := loadBytes(t, name, 2)
+	_, callerFile, _, _ := runtime.Caller(1)
+	bytes := loadBytes(t, callerFile, name)
 
 	for _, f := range opts {
 		bytes = f(bytes)
@@ -33,12 +35,11 @@ func LoadBytes(t *testing.T, name string, opts ...loadBytesOpts) []byte {
 	return bytes
 }
 
-func loadBytes(t *testing.T, name string, callDepth int) []byte {
-	_, b, _, _ := runtime.Caller(callDepth)
-	basepath := filepath.Dir(b)
-
-	path := filepath.Join(basepath, name) // relative path
-	bytes, err := os.ReadFile(path)
+func loadBytes(t *testing.T, callerFile, name string) []byte {
+	if filepath.IsAbs(callerFile) {
+		name = filepath.Join(filepath.Dir(callerFile), name)
+	}
+	bytes, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
