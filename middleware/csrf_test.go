@@ -160,12 +160,20 @@ func TestCSRF_tokenExtractors(t *testing.T) {
 			expectToMiddlewareError: "extractor source for lookup could not be split into needed parts: q",
 		},
 		{
-			name:                    "nok, TokenLookup with only unknown source yields no extractors",
+			name:                    "nok, TokenLookup with only unknown source",
 			whenTokenLookup:         "nope:nope",
 			givenCSRFCookie:         "token",
 			givenMethod:             http.MethodPut,
 			givenQueryTokens:        map[string][]string{},
-			expectToMiddlewareError: "echo csrf middleware could not create extractors from TokenLookup string",
+			expectToMiddlewareError: "extractor source for lookup is not supported: nope:nope",
+		},
+		{
+			name:                    "nok, TokenLookup with unknown source after a known one",
+			whenTokenLookup:         "header:X-CSRF-Token,forms:csrf",
+			givenCSRFCookie:         "token",
+			givenMethod:             http.MethodPut,
+			givenQueryTokens:        map[string][]string{},
+			expectToMiddlewareError: "extractor source for lookup is not supported: forms:csrf",
 		},
 	}
 

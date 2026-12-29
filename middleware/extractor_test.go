@@ -89,6 +89,21 @@ func TestCreateExtractors(t *testing.T) {
 			whenLookups:       "query",
 			expectCreateError: "extractor source for lookup could not be split into needed parts: query",
 		},
+		{
+			name:              "nok, unknown source",
+			whenLookups:       "cookies:token",
+			expectCreateError: "extractor source for lookup is not supported: cookies:token",
+		},
+		{
+			name:              "nok, unknown source after a known one",
+			whenLookups:       "header:Authorization:Bearer ,cookies:token",
+			expectCreateError: "extractor source for lookup is not supported: cookies:token",
+		},
+		{
+			name:              "nok, source is case-sensitive",
+			whenLookups:       "Header:Authorization",
+			expectCreateError: "extractor source for lookup is not supported: Header:Authorization",
+		},
 	}
 
 	for _, tc := range testCases {

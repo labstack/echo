@@ -73,6 +73,8 @@ type ValuesExtractor func(c *echo.Context) ([]string, ExtractorSource, error)
 // Spaces around a source and its name are ignored, so "header:Authorization, query:token" works the same as
 // "header:Authorization,query:token". The `<cut-prefix>` is used as given, including its trailing space.
 //
+// An error is returned for a source that is not one of the possible values, for example "cookies:token".
+//
 // limit sets the maximum amount how many lookups can be returned.
 func CreateExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 	return createExtractors(lookups, limit)
@@ -114,6 +116,9 @@ func createExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 				prefix = parts[2]
 			}
 			extractors = append(extractors, valuesFromHeader(name, prefix, limit))
+		default:
+			// Skipping it would hide a typo such as "cookies:token" and leave that lookup unread.
+			return nil, fmt.Errorf("extractor source for lookup is not supported: %v", source)
 		}
 	}
 	return extractors, nil
