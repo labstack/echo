@@ -1041,7 +1041,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 					matchedRouteMethod = h
 					break
 				}
-				if previousBestMatchNode == currentNode {
+				if previousBestMatchNode == currentNode && currentNode.methods.notFoundHandler != nil {
 					previousBestMatchValues = make([]string, currentNode.paramsCount)
 					for i := range currentNode.paramsCount {
 						previousBestMatchValues[i] = pathValues[i].Value

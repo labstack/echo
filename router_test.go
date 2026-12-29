@@ -3943,6 +3943,26 @@ func TestRouterPreviousBestMatchPathValues(t *testing.T) {
 	assert.False(t, groupCalled)
 	assert.Equal(t, "users/42", gotWildcard)
 
+	// Wildcard fallback past a parameterized route without a notFoundHandler must
+	// not allocate a parameter snapshot.
+	eAlloc := New()
+	eAlloc.POST("/files/:dir/:name", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+	eAlloc.GET("/files/*", func(c *Context) error {
+		return c.NoContent(http.StatusOK)
+	})
+	allocReq := httptest.NewRequest(http.MethodGet, "/files/docs/readme.txt", nil)
+	allocRec := httptest.NewRecorder()
+	allocCtx := eAlloc.NewContext(allocReq, allocRec)
+	eAlloc.router.Route(allocCtx)
+	assert.Equal(t, "docs/readme.txt", allocCtx.Param("*"))
+	allocs := testing.AllocsPerRun(50, func() {
+		allocCtx.Reset(allocReq, allocRec)
+		eAlloc.router.Route(allocCtx)
+	})
+	assert.Zero(t, allocs)
+
 	// Method not allowed / OPTIONS without a group notFoundHandler leaves PathValues empty
 	// instead of exposing unnamed empty entries.
 	e405 := New()
