@@ -388,6 +388,35 @@ func TestGzip_ForwardsInformationalStatus(t *testing.T) {
 	assert.Equal(t, "ok", string(body))
 }
 
+func TestGzip_SendsSwitchingProtocolsBeforeHijack(t *testing.T) {
+	e := echo.New()
+	e.Use(Gzip())
+	e.GET("/", func(c *echo.Context) error {
+		// WebSocket libraries such as coder/websocket write the status and then take over the connection.
+		c.Response().WriteHeader(http.StatusSwitchingProtocols)
+		conn, _, err := http.NewResponseController(c.Response()).Hijack()
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	})
+	srv := httptest.NewServer(e)
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	require.NoError(t, err)
+	req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+	req.Header.Set(echo.HeaderConnection, "Upgrade")
+	req.Header.Set(echo.HeaderUpgrade, "websocket")
+	tr := &http.Transport{}
+	defer tr.CloseIdleConnections()
+	res, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+
+	assert.Equal(t, http.StatusSwitchingProtocols, res.StatusCode)
+}
+
 func TestGzip_FlushWithoutWriteProducesValidStream(t *testing.T) {
 	e := echo.New()
 	e.Use(Gzip())
