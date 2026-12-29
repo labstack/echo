@@ -940,9 +940,10 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		path = req.URL.RawPath
 	}
 	var (
-		currentNode           = r.tree // root as current node
-		previousBestMatchNode *node
-		matchedRouteMethod    *routeMethod
+		currentNode             = r.tree // root as current node
+		previousBestMatchNode   *node
+		previousBestMatchValues []string
+		matchedRouteMethod      *routeMethod
 		// search stores the remaining path to check for match. By each iteration we move from start of path to end of the path
 		// and search value gets shorter and shorter.
 		search      = path
@@ -1039,6 +1040,12 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 				if h := currentNode.methods.find(req.Method, true, r.autoHandleHEAD); h != nil {
 					matchedRouteMethod = h
 					break
+				}
+				if previousBestMatchNode == currentNode && currentNode.methods.notFoundHandler != nil {
+					previousBestMatchValues = make([]string, currentNode.paramsCount)
+					for i := range currentNode.paramsCount {
+						previousBestMatchValues[i] = pathValues[i].Value
+					}
 				}
 			} else if currentNode.methods.notFoundHandler != nil {
 				matchedRouteMethod = currentNode.methods.notFoundHandler
@@ -1166,6 +1173,9 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		rInfo = notFoundRouteInfo
 		if currentNode.methods.notFoundHandler != nil {
 			matchedRouteMethod = currentNode.methods.notFoundHandler
+			for i, val := range previousBestMatchValues {
+				pathValues[i].Value = val
+			}
 
 			rInfo = matchedRouteMethod.RouteInfo
 			rPath = matchedRouteMethod.Path
@@ -1181,11 +1191,13 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		}
 	}
 
-	pathValues = pathValues[0:currentNode.paramsCount]
 	if matchedRouteMethod != nil {
+		pathValues = pathValues[:currentNode.paramsCount]
 		for i, name := range matchedRouteMethod.Parameters {
 			pathValues[i].Name = name
 		}
+	} else {
+		pathValues = pathValues[:0]
 	}
 
 	if r.unescapePathParamValues && useRawPath {

@@ -3831,6 +3831,164 @@ func TestPathValues_GetOr(t *testing.T) {
 	}
 }
 
+func TestRouterPreviousBestMatchPathValues(t *testing.T) {
+	// Parameterized group middleware with a root method route must still receive
+	// captured path parameters when a different HTTP method falls back to the
+	// group's notFoundHandler after backtracking.
+	e := New()
+
+	var gotParam string
+	var gotPathValues PathValues
+	var gotTypedID int
+	var gotTypedErr error
+	g := e.Group("/users/:id", func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			gotParam = c.Param("id")
+			gotPathValues = append(PathValues(nil), c.PathValues()...)
+			gotTypedID, gotTypedErr = PathParam[int](c, "id")
+			return next(c)
+		}
+	})
+	g.POST("", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/42", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "42", gotParam)
+	assert.Equal(t, PathValues{{Name: "id", Value: "42"}}, gotPathValues)
+	assert.NoError(t, gotTypedErr)
+	assert.Equal(t, 42, gotTypedID)
+
+	// Matching method still works normally.
+	gotParam = ""
+	gotPathValues = nil
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/users/42", nil))
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, "42", gotParam)
+	assert.Equal(t, PathValues{{Name: "id", Value: "42"}}, gotPathValues)
+
+	// Multi-param group preserves all parameters after sibling and wildcard backtracking.
+	eMulti := New()
+	var gotMultiPV PathValues
+	tg := eMulti.Group("/tenants/:tid/users/:uid", func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			gotMultiPV = append(PathValues(nil), c.PathValues()...)
+			return next(c)
+		}
+	})
+	tg.POST("", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+	eMulti.GET("/tenants/:tid/other", func(c *Context) error {
+		return c.NoContent(http.StatusOK)
+	})
+	eMulti.POST("/*", func(c *Context) error {
+		return c.NoContent(http.StatusAccepted)
+	})
+
+	rec = httptest.NewRecorder()
+	eMulti.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tenants/acme/users/99", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, PathValues{
+		{Name: "tid", Value: "acme"},
+		{Name: "uid", Value: "99"},
+	}, gotMultiPV)
+
+	// Escaped parameter values are still unescaped after restoration.
+	eEsc := NewWithConfig(Config{
+		Router: NewRouter(RouterConfig{
+			UnescapePathParamValues: true,
+		}),
+	})
+	var gotEscID string
+	eg := eEsc.Group("/users/:id", func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			gotEscID = c.Param("id")
+			return next(c)
+		}
+	})
+	eg.POST("", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+
+	rec = httptest.NewRecorder()
+	eEsc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/hello%2Fworld", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "hello/world", gotEscID)
+
+	// A less specific matching method route still wins over previousBestMatchNode.
+	eWild := New()
+	groupCalled := false
+	wg := eWild.Group("/users/:id", func(next HandlerFunc) HandlerFunc {
+		return func(c *Context) error {
+			groupCalled = true
+			return next(c)
+		}
+	})
+	wg.POST("", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+	var gotWildcard string
+	eWild.GET("/*", func(c *Context) error {
+		gotWildcard = c.Param("*")
+		return c.NoContent(http.StatusOK)
+	})
+
+	rec = httptest.NewRecorder()
+	eWild.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/42", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.False(t, groupCalled)
+	assert.Equal(t, "users/42", gotWildcard)
+
+	// Wildcard fallback past a parameterized route without a notFoundHandler must
+	// not allocate a parameter snapshot.
+	eAlloc := New()
+	eAlloc.POST("/files/:dir/:name", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+	eAlloc.GET("/files/*", func(c *Context) error {
+		return c.NoContent(http.StatusOK)
+	})
+	allocReq := httptest.NewRequest(http.MethodGet, "/files/docs/readme.txt", nil)
+	allocRec := httptest.NewRecorder()
+	allocCtx := eAlloc.NewContext(allocReq, allocRec)
+	eAlloc.router.Route(allocCtx)
+	assert.Equal(t, "docs/readme.txt", allocCtx.Param("*"))
+	allocs := testing.AllocsPerRun(50, func() {
+		allocCtx.Reset(allocReq, allocRec)
+		eAlloc.router.Route(allocCtx)
+	})
+	assert.Zero(t, allocs)
+
+	// Method not allowed / OPTIONS without a group notFoundHandler leaves PathValues empty
+	// instead of exposing unnamed empty entries.
+	e405 := New()
+	e405.POST("/users/:id", func(c *Context) error {
+		return c.NoContent(http.StatusCreated)
+	})
+
+	for _, method := range []string{http.MethodPut, http.MethodOptions} {
+		req := httptest.NewRequest(method, "/users/42", nil)
+		rec := httptest.NewRecorder()
+		c := e405.NewContext(req, rec)
+		h := e405.router.Route(c)
+		err := h(c)
+
+		if method == http.MethodPut {
+			assert.Equal(t, ErrMethodNotAllowed, err)
+		} else {
+			assert.NoError(t, err)
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+		}
+		assert.Equal(t, "/users/:id", c.Path())
+		assert.Empty(t, c.PathValues())
+		assert.Equal(t, "OPTIONS, POST", rec.Header().Get(HeaderAllow))
+	}
+}
+
 func BenchmarkRouterStaticRoutes(b *testing.B) {
 	benchmarkRouterRoutes(b, staticRoutes, staticRoutes)
 }
