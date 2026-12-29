@@ -154,6 +154,11 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 }
 
 func (w *gzipResponseWriter) WriteHeader(code int) {
+	// Buffering delays the wire write, but the first final WriteHeader or
+	// implicit status from Write already fixed the response status.
+	if w.wroteHeader || w.wroteBody {
+		return
+	}
 	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
 		// Informational responses precede the final status and are never compressed.
 		w.ResponseWriter.WriteHeader(code)
