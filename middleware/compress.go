@@ -154,8 +154,9 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 }
 
 func (w *gzipResponseWriter) WriteHeader(code int) {
-	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
-		// Informational responses precede the final status and are never compressed.
+	if code >= 100 && code < 200 {
+		// Informational responses precede the final status and are never compressed. 101 Switching Protocols is
+		// final, but the connection is hijacked right after it, so it cannot be delayed either.
 		w.ResponseWriter.WriteHeader(code)
 		return
 	}
