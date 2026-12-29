@@ -351,6 +351,46 @@ func TestGzip_PassthroughFlushCommitsResponse(t *testing.T) {
 	assert.Empty(t, rec.Body.String())
 }
 
+func TestGzip_PreservesFirstFinalStatusWhileBuffering(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first int
+		body  string
+		late  int
+		want  int
+	}{
+		{"explicit status", http.StatusCreated, "", http.StatusConflict, http.StatusCreated},
+		{"implicit status", 0, "ok", http.StatusConflict, http.StatusOK},
+		{"late informational status", http.StatusCreated, "ok", http.StatusEarlyHints, http.StatusCreated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			e.Use(GzipWithConfig(GzipConfig{MinLength: 10}))
+			e.GET("/", func(c *echo.Context) error {
+				w := c.Response()
+				if tc.first != 0 {
+					w.WriteHeader(tc.first)
+				}
+				if tc.body != "" {
+					if _, err := w.Write([]byte(tc.body)); err != nil {
+						return err
+					}
+				}
+				w.WriteHeader(tc.late)
+				return nil
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.want, rec.Code)
+			assert.Equal(t, tc.body, rec.Body.String())
+		})
+	}
+}
+
 func TestGzip_ForwardsInformationalStatus(t *testing.T) {
 	e := echo.New()
 	e.Use(Gzip())
