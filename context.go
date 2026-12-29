@@ -450,15 +450,34 @@ func (c *Context) FormValues() (url.Values, error) {
 	// while earlier releases reject conflicting duplicates.
 	mediaType, _, _ := strings.Cut(c.request.Header.Get(HeaderContentType), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), MIMEMultipartForm) {
-		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
+		if err := c.parseMultipartForm(); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := c.request.ParseForm(); err != nil {
+		if err := c.parseForm((*http.Request).ParseForm); err != nil {
 			return nil, err
 		}
 	}
 	return c.request.Form, nil
+}
+
+func (c *Context) parseMultipartForm() error {
+	return c.parseForm(func(r *http.Request) error {
+		return r.ParseMultipartForm(c.formParseMaxMemory)
+	})
+}
+
+// parseForm calls parse with the current request. net/http reads a urlencoded body only for POST, PUT and PATCH,
+// but QUERY (RFC 10008) sends its form in the body too, so parse gets a copy of a QUERY request with the POST method.
+func (c *Context) parseForm(parse func(r *http.Request) error) error {
+	if c.request.Method != QUERY {
+		return parse(c.request)
+	}
+	r := *c.request
+	r.Method = http.MethodPost
+	err := parse(&r)
+	c.request.Form, c.request.PostForm, c.request.MultipartForm = r.Form, r.PostForm, r.MultipartForm
+	return err
 }
 
 // FormFile returns the multipart form file for the provided name.
@@ -478,7 +497,7 @@ func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
 
 // MultipartForm returns the multipart form.
 func (c *Context) MultipartForm() (*multipart.Form, error) {
-	err := c.request.ParseMultipartForm(c.formParseMaxMemory)
+	err := c.parseMultipartForm()
 	return c.request.MultipartForm, err
 }
 

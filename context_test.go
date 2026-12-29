@@ -1279,6 +1279,86 @@ func TestContext_QueryParamDefault(t *testing.T) {
 	}
 }
 
+func TestContextFormQueryMethod(t *testing.T) {
+	newContext := func(body string) *Context {
+		req := httptest.NewRequest(QUERY, "/feed?q=url&page=2", strings.NewReader(body))
+		req.Header.Set(HeaderContentType, MIMEApplicationForm)
+		return New().NewContext(req, httptest.NewRecorder())
+	}
+
+	t.Run("Bind", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		var target struct {
+			Q     string `form:"q"`
+			Limit int    `form:"limit"`
+			Page  int    `query:"page"`
+		}
+		assert.NoError(t, c.Bind(&target))
+		assert.Equal(t, "foo", target.Q)
+		assert.Equal(t, 10, target.Limit)
+		assert.Equal(t, 2, target.Page)
+	})
+
+	t.Run("FormValues", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		values, err := c.FormValues()
+		assert.NoError(t, err)
+		assert.Equal(t, url.Values{"q": {"foo", "url"}, "limit": {"10"}, "page": {"2"}}, values)
+		assert.Equal(t, url.Values{"q": {"foo"}, "limit": {"10"}}, c.Request().PostForm)
+		assert.Equal(t, QUERY, c.Request().Method)
+	})
+
+	t.Run("FormValue", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.Equal(t, "foo", c.FormValue("q"))
+		assert.Equal(t, "10", c.FormValue("limit"))
+	})
+
+	t.Run("FormFieldBinder", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		limit := 0
+		assert.NoError(t, FormFieldBinder(c).MustInt("limit", &limit).BindError())
+		assert.Equal(t, 10, limit)
+	})
+
+	t.Run("generic FormValue", func(t *testing.T) {
+		limit, err := FormValue[int](newContext("q=foo&limit=10"), "limit")
+		assert.NoError(t, err)
+		assert.Equal(t, 10, limit)
+	})
+
+	t.Run("MultipartForm on urlencoded body", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		_, err := c.MultipartForm()
+		assert.ErrorIs(t, err, http.ErrNotMultipart)
+		assert.Equal(t, "10", c.FormValue("limit"))
+	})
+
+	t.Run("invalid body", func(t *testing.T) {
+		_, err := newContext("q=%zz").FormValues()
+		assert.Error(t, err)
+	})
+
+	t.Run("multipart body", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		mw := multipart.NewWriter(buf)
+		assert.NoError(t, mw.WriteField("limit", "10"))
+		fw, err := mw.CreateFormFile("file", "test.txt")
+		assert.NoError(t, err)
+		_, err = fw.Write([]byte("test"))
+		assert.NoError(t, err)
+		assert.NoError(t, mw.Close())
+
+		c := newContext(buf.String())
+		c.Request().Header.Set(HeaderContentType, mw.FormDataContentType())
+		assert.Equal(t, "10", c.FormValue("limit"))
+		f, err := c.FormFile("file")
+		assert.NoError(t, err)
+		assert.Equal(t, "test.txt", f.Filename)
+		assert.NotNil(t, c.Request().MultipartForm)
+	})
+}
+
 func TestContextFormFile(t *testing.T) {
 	e := New()
 	buf := new(bytes.Buffer)

@@ -158,7 +158,7 @@ func PathValuesBinder(c *Context) *ValueBinder {
 // FormFieldBinder creates form field value binder
 // For all requests, FormFieldBinder parses the raw query from the URL and uses query params as form fields
 //
-// For POST, PUT, and PATCH requests, it also reads the request body, parses it
+// For POST, PUT, PATCH, and QUERY requests, it also reads the request body, parses it
 // as a form and uses query params as form fields. Request body parameters take precedence over URL query
 // string values in r.Form.
 //
