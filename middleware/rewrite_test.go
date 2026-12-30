@@ -353,6 +353,36 @@ func TestEchoRewriteReplacementEscaping(t *testing.T) {
 	}
 }
 
+func TestEchoRewriteTwoDigitCaptures(t *testing.T) {
+	e := echo.New()
+
+	e.Pre(RewriteWithConfig(RewriteConfig{
+		Rules: map[string]string{
+			"^/t/*/*/*/*/*/*/*/*/*/*/*": "/r/$11/$10/$1",
+		},
+		RegexRules: map[*regexp.Regexp]string{
+			regexp.MustCompile("^/x/(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)$"): "/v/$11/$10/$1",
+		},
+	}))
+
+	testCases := []struct {
+		requestPath string
+		expectPath  string
+	}{
+		{"/t/a/b/c/d/e/f/g/h/i/j/k", "/r/k/j/a"},
+		{"/x/abcdefghijk", "/v/k/j/a"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.requestPath, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.requestPath, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			assert.Equal(t, tc.expectPath, req.URL.EscapedPath())
+		})
+	}
+}
+
 // TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
 // request, the most specific rule always wins, on every request. Before the rules were evaluated
 // in a fixed order, ranging over the rules map made identical requests rewrite to different paths
