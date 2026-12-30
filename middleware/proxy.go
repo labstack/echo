@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -142,9 +143,10 @@ var DefaultProxyConfig = ProxyConfig{
 }
 
 // NewRandomBalancer returns a random proxy balancer.
+// The balancer copies the slice but shares the individual targets.
 func NewRandomBalancer(targets []*ProxyTarget) ProxyBalancer {
 	b := randomBalancer{}
-	b.targets = targets
+	b.targets = slices.Clone(targets)
 	// G404 (CWE-338): Use of weak random number generator (math/rand or math/rand/v2 instead of crypto/rand)
 	// this random is used to select next target. I can not think of reason this must be cryptographically safe. If you can - please open PR.
 	b.random = rand.New(rand.NewSource(int64(time.Now().Nanosecond()))) // #nosec G404
@@ -152,9 +154,10 @@ func NewRandomBalancer(targets []*ProxyTarget) ProxyBalancer {
 }
 
 // NewRoundRobinBalancer returns a round-robin proxy balancer.
+// The balancer copies the slice but shares the individual targets.
 func NewRoundRobinBalancer(targets []*ProxyTarget) ProxyBalancer {
 	b := roundRobinBalancer{}
-	b.targets = targets
+	b.targets = slices.Clone(targets)
 	return &b
 }
 

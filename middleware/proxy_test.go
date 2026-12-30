@@ -515,6 +515,35 @@ func TestFailNextTarget(t *testing.T) {
 	assert.Equal(t, "{\"message\":\"method could not select target\"}\n", body)
 }
 
+func TestProxyBalancerOwnsTargetSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		newBalancer func([]*ProxyTarget) ProxyBalancer
+	}{
+		{"random", NewRandomBalancer},
+		{"round robin", NewRoundRobinBalancer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := &ProxyTarget{Name: "a"}, &ProxyTarget{Name: "b"}
+			targets := []*ProxyTarget{a, b}
+			first := tc.newBalancer(targets)
+			second := NewRoundRobinBalancer(targets)
+
+			// Replacing a backend in one pool must not reroute another pool.
+			require.True(t, first.RemoveTarget("a"))
+			require.True(t, first.AddTarget(&ProxyTarget{Name: "c"}))
+
+			e := echo.New()
+			for _, want := range []*ProxyTarget{a, b} {
+				got, err := second.Next(e.NewContext(nil, nil))
+				require.NoError(t, err)
+				assert.Same(t, want, got)
+			}
+			assert.Equal(t, []*ProxyTarget{a, b}, targets)
+		})
+	}
+}
+
 func TestRandomBalancerWithNoTargets(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/?id=1&name=Jon+Snow", nil)
