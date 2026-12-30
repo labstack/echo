@@ -36,8 +36,8 @@ func ContextTimeoutWithConfig(config ContextTimeoutConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts Config to middleware.
 func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
-	if config.Timeout == 0 {
-		return nil, errors.New("timeout must be set")
+	if config.Timeout <= 0 {
+		return nil, errors.New("timeout must be positive")
 	}
 	if config.Skipper == nil {
 		config.Skipper = DefaultSkipper

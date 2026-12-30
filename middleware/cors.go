@@ -60,10 +60,12 @@ type CORSConfig struct {
 	// response header.  This header specified the list of methods allowed when
 	// accessing the resource.  This is used in response to a preflight request.
 	//
-	// Optional. Default value DefaultCORSConfig.AllowMethods.
-	// If `allowMethods` is left empty, this middleware will fill for preflight
-	// request `Access-Control-Allow-Methods` header value
-	// from `Allow` header that echo.Router set into context.
+	// Optional.
+	// If `AllowMethods` is left empty, preflight responses use the `Allow` value
+	// that echo.Router set into context. The router sets it only when this
+	// middleware runs after routing (`e.Use`) and the request path matches a
+	// route that has no OPTIONS handler. Otherwise preflight responses use
+	// `GET,HEAD,PUT,PATCH,POST,DELETE`.
 	//
 	// See also: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Methods
 	AllowMethods []string
@@ -72,7 +74,9 @@ type CORSConfig struct {
 	// response header.  This header is used in response to a preflight request to
 	// indicate which HTTP headers can be used when making the actual request.
 	//
-	// Optional. Defaults to empty list. No domains allowed for CORS.
+	// Optional. Defaults to empty list. If empty, the preflight response echoes
+	// the request's `Access-Control-Request-Headers` value, and omits the
+	// header when the request has none.
 	//
 	// See also: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Headers
 	AllowHeaders []string
@@ -305,7 +309,7 @@ func (config CORSConfig) starAllowOriginFunc(c *echo.Context, origin string) (st
 func (config CORSConfig) defaultAllowOriginFunc(c *echo.Context, origin string) (string, bool, error) {
 	for _, allowedOrigin := range config.AllowOrigins {
 		if strings.EqualFold(allowedOrigin, origin) {
-			return allowedOrigin, true, nil
+			return origin, true, nil
 		}
 	}
 	return "", false, nil

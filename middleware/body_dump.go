@@ -27,6 +27,7 @@ type BodyDumpConfig struct {
 	// MaxRequestBytes limits how much of the request body to dump.
 	// If the request body exceeds this limit, only the first MaxRequestBytes
 	// are dumped. The handler callback receives truncated data.
+	// The next handler still receives the full request body.
 	// Default: 5 * MB (5,242,880 bytes)
 	// Set to -1 to disable limits (not recommended in production).
 	MaxRequestBytes int64
@@ -71,6 +72,9 @@ func BodyDumpWithConfig(config BodyDumpConfig) echo.MiddlewareFunc {
 
 // ToMiddleware converts BodyDumpConfig to middleware or returns an error for invalid configuration
 func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+	if config.MaxRequestBytes < -1 || config.MaxResponseBytes < -1 {
+		return nil, errors.New("body dump limits must be non-negative or -1 to disable limits")
+	}
 	if config.Handler == nil {
 		return nil, errors.New("echo body-dump middleware requires a handler function")
 	}
@@ -102,36 +106,33 @@ func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			if readErr != nil && readErr != io.EOF {
 				return readErr
 			}
-			if config.MaxRequestBytes > 0 {
-				// Drain any remaining body data to prevent connection issues
-				_, _ = io.Copy(io.Discard, c.Request().Body)
-				_ = c.Request().Body.Close()
-			}
-
 			reqBody := make([]byte, reqBuf.Len())
 			copy(reqBody, reqBuf.Bytes())
-			c.Request().Body = io.NopCloser(bytes.NewReader(reqBody))
+			c.Request().Body = struct {
+				io.Reader
+				io.Closer
+			}{
+				Reader: io.MultiReader(bytes.NewReader(reqBody), c.Request().Body),
+				Closer: c.Request().Body,
+			}
 
 			// response part
 			resBuf := bodyDumpBufferPool.Get().(*bytes.Buffer)
 			resBuf.Reset()
 			defer bodyDumpBufferPool.Put(resBuf)
 
-			var respWriter io.Writer
-			if config.MaxResponseBytes > 0 {
-				respWriter = &limitedWriter{
-					response: c.Response(),
-					dumpBuf:  resBuf,
-					limit:    config.MaxResponseBytes,
-				}
-			} else {
-				respWriter = io.MultiWriter(c.Response(), resBuf)
+			respWriter := &limitedWriter{
+				response: c.Response(),
+				dumpBuf:  resBuf,
+				limit:    config.MaxResponseBytes,
 			}
+			origResponse := c.Response()
 			writer := &bodyDumpResponseWriter{
 				Writer:         respWriter,
-				ResponseWriter: c.Response(),
+				ResponseWriter: origResponse,
 			}
 			c.SetResponse(writer)
+			defer c.SetResponse(origResponse)
 
 			err := next(c)
 
@@ -182,17 +183,18 @@ type limitedWriter struct {
 func (w *limitedWriter) Write(b []byte) (n int, err error) {
 	// Always write full data to actual response (don't truncate client response)
 	n, err = w.response.Write(b)
-	if err != nil {
-		return n, err
-	}
-
 	// Write to dump buffer only up to limit
-	if w.dumped < w.limit {
-		remaining := w.limit - w.dumped
-		toDump := min(int64(n), remaining)
+	if w.limit < 0 || w.dumped < w.limit {
+		toDump := int64(n)
+		if w.limit >= 0 {
+			toDump = min(toDump, w.limit-w.dumped)
+		}
 		w.dumpBuf.Write(b[:toDump])
 		w.dumped += toDump
 	}
 
-	return n, nil
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }

@@ -5,6 +5,7 @@ package echo
 
 import (
 	"bytes"
+	stdContext "context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -80,7 +81,8 @@ type Context struct {
 	// It lives on the pooled Context; &c.dsw is a stable, allocation-free pointer. Only json() may point
 	// the response at &c.dsw, and only via the nested-call guard there — aliasing it to itself (wrapping
 	// &c.dsw around &c.dsw) would make the response writer reference itself.
-	dsw delayedStatusWriter
+	dsw      delayedStatusWriter
+	dswInUse bool
 
 	store  map[string]any
 	echo   *Echo
@@ -150,8 +152,16 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.route = nil
 	c.handler = nil
 	c.dsw = delayedStatusWriter{}
+	c.dswInUse = false
 	c.path = ""
-	// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+	c.clearPathValues()
+}
+
+// clearPathValues empties pathValues and zeroes its whole backing array, so a pooled Context does not keep
+// the previous request's path parameter strings alive.
+// NOTE: empty by setting length to 0. PathValues has to have capacity of c.echo.contextPathParamAllocSize at all times
+func (c *Context) clearPathValues() {
+	clear((*c.pathValues)[:cap(*c.pathValues)])
 	*c.pathValues = (*c.pathValues)[:0]
 }
 
@@ -167,9 +177,11 @@ func (c *Context) Request() *http.Request {
 	return c.request
 }
 
-// SetRequest sets `*http.Request`.
+// SetRequest replaces the request and clears the cached query parameters.
+// The matched route, path and path values are unchanged.
 func (c *Context) SetRequest(r *http.Request) {
 	c.request = r
+	c.query = nil
 }
 
 // Response returns `*Response`.
@@ -195,38 +207,20 @@ func (c *Context) IsWebSocket() bool {
 	return strings.EqualFold(upgrade, "websocket") && strings.Contains(strings.ToLower(connection), "upgrade")
 }
 
-func isValidProto(proto string) bool {
-	if proto == "" {
-		return false
-	}
-	for _, p := range []string{"http", "https", "ws", "wss"} {
-		if strings.EqualFold(proto, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// Scheme returns the HTTP protocol scheme, `http` or `https`.
+// Scheme returns the protocol scheme in lowercase: `http` or `https`, or `ws` or `wss` when a trusted proxy reports
+// them.
+//
+// Echo#SchemeExtractor decides how the scheme is determined. When it is not set, the forwarding headers
+// (`X-Forwarded-Proto`, `X-Forwarded-Protocol`, `X-Forwarded-Ssl` and `X-Url-Scheme`) are used only for requests
+// that come directly from a loopback, link-local or private network address or a unix socket.
+// See ExtractSchemeFromHeaders.
 func (c *Context) Scheme() string {
 	// Can't use `r.Request.URL.Scheme`
 	// See: https://groups.google.com/forum/#!topic/golang-nuts/pMUkBlQBDF0
-	if c.IsTLS() {
-		return "https"
+	if c.echo != nil && c.echo.SchemeExtractor != nil {
+		return c.echo.SchemeExtractor(c.request)
 	}
-	if scheme := c.request.Header.Get(HeaderXForwardedProto); isValidProto(scheme) {
-		return scheme
-	}
-	if scheme := c.request.Header.Get(HeaderXForwardedProtocol); isValidProto(scheme) {
-		return scheme
-	}
-	if ssl := c.request.Header.Get(HeaderXForwardedSsl); ssl == "on" {
-		return "https"
-	}
-	if scheme := c.request.Header.Get(HeaderXUrlScheme); isValidProto(scheme) {
-		return scheme
-	}
-	return "http"
+	return extractScheme(c.request, defaultSchemeChecker)
 }
 
 // RealIP returns the client IP address using the configured extraction strategy.
@@ -349,12 +343,24 @@ func (c *Context) QueryParam(name string) string {
 // unescape are skipped. It avoids allocating the full url.Values map for single-key lookups.
 func getRawQueryParam(query, name string) string {
 	for query != "" {
-		var seg string
-		seg, query, _ = strings.Cut(query, "&")
+		// strings.IndexByte instead of strings.Cut skips the call to strings.Index for each segment.
+		seg := query
+		if i := strings.IndexByte(query, '&'); i >= 0 {
+			seg, query = query[:i], query[i+1:]
+		} else {
+			query = ""
+		}
+		key, value := seg, ""
+		if i := strings.IndexByte(seg, '='); i >= 0 {
+			key, value = seg[:i], seg[i+1:]
+		}
+		// Unescaping never makes a key longer, so a shorter key cannot match.
+		if len(key) < len(name) {
+			continue
+		}
 		if seg == "" || strings.Contains(seg, ";") {
 			continue
 		}
-		key, value, _ := strings.Cut(seg, "=")
 		k, err := url.QueryUnescape(key)
 		if err != nil || k != name {
 			continue
@@ -394,7 +400,33 @@ func (c *Context) QueryString() string {
 
 // FormValue returns the form field value for the provided name.
 func (c *Context) FormValue(name string) string {
-	return c.request.FormValue(name)
+	return c.bestEffortFormValues().Get(name)
+}
+
+// bestEffortFormValues is the single lookup path shared by FormValue,
+// FormFieldBinder and (via FormValue) MethodFromForm, so all scalar form
+// helpers behave identically:
+//
+//   - If the form state is already initialized (Request.Form != nil), it is
+//     reused as-is, matching net/http Request.FormValue semantics. An unread
+//     multipart body is not consumed/spooled (e.g. when called from
+//     Echo.Pre, before BodyLimit can act).
+//   - Otherwise the form is parsed once with the configured
+//     FormParseMaxMemory via FormValues.
+//   - If parsing fails, whatever net/http managed to parse into
+//     Request.Form (e.g. URL query values) is preserved, again matching
+//     Request.FormValue, which ignores parse errors.
+//
+// FormValues keeps its strict contract and still reports the parse error.
+func (c *Context) bestEffortFormValues() url.Values {
+	if c.request.Form != nil {
+		return c.request.Form
+	}
+	values, _ := c.FormValues()
+	if values == nil {
+		return c.request.Form
+	}
+	return values
 }
 
 // FormValueOr returns the form field value or default value for the provided name.
@@ -409,7 +441,15 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	if strings.HasPrefix(c.request.Header.Get(HeaderContentType), MIMEMultipartForm) {
+	// Route on the media-type token itself (the part before the first ';'),
+	// trimmed and case-folded. mime.ParseMediaType returns an empty media
+	// type for conflicting duplicate parameters (e.g. "a=1; a=2"), which
+	// would silently drop the multipart body by falling through to
+	// ParseForm. Validation of the Content-Type parameters is left to
+	// net/http and differs by Go release: Go 1.27.5 checks only boundary,
+	// while earlier releases reject conflicting duplicates.
+	mediaType, _, _ := strings.Cut(c.request.Header.Get(HeaderContentType), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), MIMEMultipartForm) {
 		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
 			return nil, err
 		}
@@ -423,12 +463,17 @@ func (c *Context) FormValues() (url.Values, error) {
 
 // FormFile returns the multipart form file for the provided name.
 func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
-	f, fh, err := c.request.FormFile(name)
+	mf, err := c.MultipartForm()
 	if err != nil {
 		return nil, err
 	}
-	_ = f.Close()
-	return fh, nil
+	// Return the parsed FileHeader directly instead of opening the file just
+	// to discard the handle, mirroring http.Request.FormFile's missing-file
+	// semantics.
+	if mf == nil || len(mf.File[name]) == 0 {
+		return nil, http.ErrMissingFile
+	}
+	return mf.File[name][0], nil
 }
 
 // MultipartForm returns the multipart form.
@@ -478,6 +523,10 @@ func (c *Context) Bind(i any) error {
 	return c.echo.Binder.Bind(c, i)
 }
 
+type validatorCtx interface {
+	ValidateCtx(ctx stdContext.Context, i any) error
+}
+
 // Validate validates provided `i`. It is usually called after `Context#Bind()`.
 // Validator must be registered using `Echo#Validator`.
 func (c *Context) Validate(i any) error {
@@ -485,6 +534,27 @@ func (c *Context) Validate(i any) error {
 		return ErrValidatorNotRegistered
 	}
 	return c.echo.Validator.Validate(i)
+}
+
+// ValidateCtx validates i using the current request's context. If the registered
+// Validator implements ValidateCtx(context.Context, any) error, that method is
+// called instead of Validate. Otherwise, Validate is called.
+//
+// The validator must still implement Validate to satisfy the Validator interface.
+// Wrappers that embed a context-aware validator must implement ValidateCtx if they
+// need to preserve checks performed by their own Validate method.
+//
+// If there is no request, context.Background() is used. Cancellation and deadlines
+// are passed to the validator; the validator is responsible for honoring them.
+func (c *Context) ValidateCtx(i any) error {
+	if v, ok := c.echo.Validator.(validatorCtx); ok {
+		ctx := stdContext.Background()
+		if req := c.Request(); req != nil {
+			ctx = req.Context()
+		}
+		return v.ValidateCtx(ctx, i)
+	}
+	return c.Validate(i)
 }
 
 // Render renders a template with data and sends a text/html response with status
@@ -524,44 +594,199 @@ func (c *Context) String(code int, s string) (err error) {
 	return c.Blob(code, MIMETextPlainCharsetUTF8, stringToBytes(s))
 }
 
+// isValidJSONPCallback reports whether callback can be used as a JSONP function name: an empty string, a JavaScript
+// identifier or a dot-separated path of identifiers (e.g. `cb`, `jQuery_123`, `ns.handlers.cb`). Only ASCII letters,
+// digits, `_` and `$` are allowed, so the callback cannot inject other JavaScript into the response.
+func isValidJSONPCallback(callback string) bool {
+	if callback == "" {
+		return true
+	}
+	atStart := true // at the start of an identifier
+	for i := 0; i < len(callback); i++ {
+		ch := callback[i]
+		switch {
+		case ch == '.':
+			if atStart {
+				return false
+			}
+			atStart = true
+		case ch == '_' || ch == '$' || ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z'):
+			atStart = false
+		case '0' <= ch && ch <= '9':
+			if atStart {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return !atStart
+}
+
+// writeJSONPHeader validates the callback and writes the JSONP response headers.
+func writeJSONPHeader(w http.ResponseWriter, code int, callback string) error {
+	if !isValidJSONPCallback(callback) {
+		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
+	}
+	if w.Header().Get(HeaderContentType) == "" {
+		w.Header().Set(HeaderContentType, MIMEApplicationJavaScriptCharsetUTF8)
+	}
+	w.Header().Set(HeaderXContentTypeOptions, "nosniff")
+	w.WriteHeader(code)
+	return nil
+}
+
+// writeAll writes b through c.response and reports a short write as io.ErrShortWrite
+// instead of silently dropping the bytes the writer did not accept.
+func (c *Context) writeAll(b []byte) error {
+	n, err := c.response.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
 func (c *Context) jsonPBlob(code int, callback string, i any) (err error) {
+	if !isValidJSONPCallback(callback) {
+		return ErrBadRequest.Wrap(ErrInvalidJSONPCallback)
+	}
+	resp := c.Response()
+	header := resp.Header()
+	contentType := header.Get(HeaderContentType)
 	c.writeContentType(MIMEApplicationJavaScriptCharsetUTF8)
-	c.response.WriteHeader(code)
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
-		return
+	w := &jsonpResponseWriter{
+		ResponseWriter: resp, code: code, callback: callback,
+		contentType: header.Get(HeaderContentType),
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
-		return
-	}
+	c.SetResponse(w)
+	defer func() {
+		c.SetResponse(resp)
+		if !w.started {
+			if contentType == "" {
+				header.Del(HeaderContentType)
+			} else {
+				header.Set(HeaderContentType, contentType)
+			}
+		}
+	}()
 	if err = c.echo.JSONSerializer.Serialize(c, i, ""); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpClose); err != nil {
+	if err = w.start(); err != nil {
 		return
 	}
+	err = c.writeAll(jsonpClose)
 	return
 }
 
+// jsonpResponseWriter writes the callback prefix when serialization first writes
+// or flushes, leaving an unwritten response available to the error handler.
+type jsonpResponseWriter struct {
+	http.ResponseWriter
+	code        int
+	callback    string
+	contentType string
+	started     bool
+	err         error
+}
+
+func (w *jsonpResponseWriter) start() error {
+	if w.started {
+		return w.err
+	}
+	w.started = true
+	w.ResponseWriter.Header().Set(HeaderContentType, w.contentType)
+	if w.err = writeJSONPHeader(w.ResponseWriter, w.code, w.callback); w.err != nil {
+		return w.err
+	}
+	for _, part := range [][]byte{stringToBytes(w.callback), jsonpOpen} {
+		var n int
+		n, w.err = w.ResponseWriter.Write(part)
+		if w.err != nil {
+			return w.err
+		}
+		if n != len(part) {
+			w.err = io.ErrShortWrite
+			return w.err
+		}
+	}
+	return nil
+}
+
+func (w *jsonpResponseWriter) Write(p []byte) (int, error) {
+	if err := w.start(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil && n < len(p) {
+		// encoding/json discards the byte count, so report the short write here.
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func (w *jsonpResponseWriter) WriteHeader(int) {
+	_ = w.start()
+}
+
+func (w *jsonpResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+
+func (w *jsonpResponseWriter) FlushError() error {
+	if !supportsFlush(w.ResponseWriter) {
+		return http.ErrNotSupported
+	}
+	if err := w.start(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *jsonpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (c *Context) json(code int, i any, indent string) error {
-	c.writeContentType(MIMEApplicationJSON)
+	resp := c.Response()
+	header := resp.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
+	if len(previousContentType) == 0 || previousContentType[0] == "" {
+		header.Set(HeaderContentType, MIMEApplicationJSON)
+	}
 
 	// as JSONSerializer.Serialize can fail, and in that case we need to delay sending status code to the client until
 	// (global) error handler decides correct status code for the error to be sent to the client.
 	// For that we need to use writer that can store the proposed status code until the first Write is called.
-	resp := c.Response()
+	var dsw *delayedStatusWriter
 	// Reuse the Context-owned delayedStatusWriter to avoid heap-allocating one per JSON response.
-	// If we are already nested inside a delayed write (rare: a serializer or handler calling c.JSON
-	// re-entrantly), allocate a fresh writer so the outer call's writer (which is &c.dsw) is not
-	// clobbered — reusing c.dsw here would make it reference itself.
-	if _, nested := resp.(*delayedStatusWriter); nested {
-		c.SetResponse(&delayedStatusWriter{ResponseWriter: resp, status: code})
+	// Track use independently of the current writer: a re-entrant serializer can wrap
+	// the active writer with JSONP before calling JSON again.
+	inUse := c.dswInUse
+	if inUse {
+		dsw = &delayedStatusWriter{ResponseWriter: resp, status: code}
 	} else {
+		c.dswInUse = true
 		c.dsw = delayedStatusWriter{ResponseWriter: resp, status: code}
-		c.SetResponse(&c.dsw)
+		dsw = &c.dsw
 	}
+	serialized := false
+	defer func() {
+		c.dswInUse = inUse
+		// Restore the header if serialization failed or panicked before writing.
+		if serialized || dsw.committed {
+			return
+		}
+		if hasContentType {
+			header[HeaderContentType] = previousContentType
+		} else {
+			header.Del(HeaderContentType)
+		}
+	}()
+	c.SetResponse(dsw)
 	defer c.SetResponse(resp)
 
-	return c.echo.JSONSerializer.Serialize(c, i, indent)
+	err := c.echo.JSONSerializer.Serialize(c, i, indent)
+	serialized = err == nil
+	return err
 }
 
 // JSON sends a JSON response with status code.
@@ -581,39 +806,93 @@ func (c *Context) JSONBlob(code int, b []byte) (err error) {
 
 // JSONP sends a JSONP response with status code. It uses `callback` to construct
 // the JSONP payload.
+//
+// The callback must be empty, a JavaScript identifier or a dot-separated path of identifiers using only ASCII
+// letters, digits, `_` and `$`. Otherwise nothing is written and a 400 Bad Request error wrapping
+// ErrInvalidJSONPCallback is returned. The response has the `X-Content-Type-Options: nosniff` header.
+//
+// Any website can load a JSONP response with a <script> tag, including the user's cookies. Do not use JSONP for
+// data that requires authentication; use JSON with CORS instead.
 func (c *Context) JSONP(code int, callback string, i any) (err error) {
 	return c.jsonPBlob(code, callback, i)
 }
 
 // JSONPBlob sends a JSONP blob response with status code. It uses `callback`
-// to construct the JSONP payload.
+// to construct the JSONP payload. The callback is validated like in Context.JSONP.
 func (c *Context) JSONPBlob(code int, callback string, b []byte) (err error) {
-	c.writeContentType(MIMEApplicationJavaScriptCharsetUTF8)
-	c.response.WriteHeader(code)
-	if _, err = c.response.Write(stringToBytes(callback)); err != nil {
+	if err = writeJSONPHeader(c.response, code, callback); err != nil {
 		return
 	}
-	if _, err = c.response.Write(jsonpOpen); err != nil {
+	if err = c.writeAll(stringToBytes(callback)); err != nil {
 		return
 	}
-	if _, err = c.response.Write(b); err != nil {
+	if err = c.writeAll(jsonpOpen); err != nil {
 		return
 	}
-	_, err = c.response.Write(jsonpClose)
+	if err = c.writeAll(b); err != nil {
+		return
+	}
+	err = c.writeAll(jsonpClose)
 	return
 }
 
-func (c *Context) xml(code int, i any, indent string) (err error) {
-	c.writeContentType(MIMEApplicationXMLCharsetUTF8)
-	c.response.WriteHeader(code)
-	enc := xml.NewEncoder(c.response)
+func (c *Context) xml(code int, i any, indent string) error {
+	// encoding/xml can fail before it writes. Hold the status until the first
+	// byte or an HTTP flush, and write the declaration with that byte, so the
+	// error handler can still respond. A flush commits the XML content type
+	// with the status. A flush that already wrote keeps that response.
+	resp := c.Response()
+	// Keep the writer local to this call so nested XML calls leave it intact.
+	out := &xmlDeclarationWriter{
+		delayedStatusWriter: delayedStatusWriter{ResponseWriter: resp, status: code, contentType: MIMEApplicationXMLCharsetUTF8},
+	}
+	c.SetResponse(out)
+	defer c.SetResponse(resp)
+
+	enc := xml.NewEncoder(out)
 	if indent != "" {
 		enc.Indent("", indent)
 	}
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
-		return
+	if err := enc.Encode(i); err != nil {
+		return err
 	}
-	return enc.Encode(i)
+	if !out.wrote {
+		// Encode succeeded and wrote nothing, which is what a nil value does.
+		// Keep the previous success output: the requested status and the declaration.
+		return out.writeDeclaration()
+	}
+	return nil
+}
+
+// xmlDeclarationWriter also covers marshalers that write directly to c.Response().
+type xmlDeclarationWriter struct {
+	delayedStatusWriter
+	wrote bool
+}
+
+func (x *xmlDeclarationWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := x.writeDeclaration(); err != nil {
+		return 0, err
+	}
+	return x.delayedStatusWriter.Write(p)
+}
+
+func (x *xmlDeclarationWriter) writeDeclaration() error {
+	if x.wrote {
+		return nil
+	}
+	n, err := x.delayedStatusWriter.Write([]byte(xml.Header))
+	if err != nil {
+		return err
+	}
+	if n < len(xml.Header) {
+		return io.ErrShortWrite
+	}
+	x.wrote = true
+	return nil
 }
 
 // XML sends an XML response with status code.
@@ -630,10 +909,10 @@ func (c *Context) XMLPretty(code int, i any, indent string) (err error) {
 func (c *Context) XMLBlob(code int, b []byte) (err error) {
 	c.writeContentType(MIMEApplicationXMLCharsetUTF8)
 	c.response.WriteHeader(code)
-	if _, err = c.response.Write([]byte(xml.Header)); err != nil {
+	if err = c.writeAll([]byte(xml.Header)); err != nil {
 		return
 	}
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
@@ -641,16 +920,36 @@ func (c *Context) XMLBlob(code int, b []byte) (err error) {
 func (c *Context) Blob(code int, contentType string, b []byte) (err error) {
 	c.writeContentType(contentType)
 	c.response.WriteHeader(code)
-	_, err = c.response.Write(b)
+	err = c.writeAll(b)
 	return
 }
 
 // Stream sends a streaming response with status code and content type.
-func (c *Context) Stream(code int, contentType string, r io.Reader) (err error) {
+func (c *Context) Stream(code int, contentType string, r io.Reader) error {
+	header := c.response.Header()
+	previousContentType, hasContentType := header[HeaderContentType]
 	c.writeContentType(contentType)
-	c.response.WriteHeader(code)
-	_, err = io.Copy(c.response, r)
-	return
+
+	writer := delayedStatusWriter{ResponseWriter: c.response, status: code}
+	// Restore the header for the error handler if the stream fails before writing.
+	defer func() {
+		if writer.committed {
+			return
+		}
+		if hasContentType {
+			header[HeaderContentType] = previousContentType
+		} else {
+			header.Del(HeaderContentType)
+		}
+	}()
+
+	if _, err := io.Copy(&writer, r); err != nil {
+		return err
+	}
+	if !writer.committed {
+		writer.WriteHeader(code)
+	}
+	return nil
 }
 
 // File sends a response with the content of the file.

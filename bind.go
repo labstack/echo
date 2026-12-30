@@ -23,7 +23,16 @@ type Binder interface {
 }
 
 // DefaultBinder is the default implementation of the Binder interface.
+// For path, query, header, and form binding, time.Time and *time.Time fields (not slices)
+// may use a format tag: "date-time" uses the standard RFC3339 decoding, "date-time-local"
+// accepts "2006-01-02T15:04:05" with optional fractional seconds, "date" accepts
+// "2006-01-02", and other values specify Go time layouts. "date", "date-time-local", and
+// layouts without a timezone give UTC times. JSON and XML decoding do not use this tag.
+// HTML datetime-local inputs omit seconds by default, so bind them with a Go layout
+// such as "2006-01-02T15:04" instead of "date-time-local".
 type DefaultBinder struct{}
+
+var errUnsupportedBindMapValue = errors.New("binding element must be a map with string, []string or any values")
 
 // BindUnmarshaler is the interface used to wrap the UnmarshalParam method.
 // Types that don't implement this, but do implement encoding.TextUnmarshaler
@@ -61,7 +70,7 @@ func BindQueryParams(c *Context, target any) error {
 }
 
 // BindBody binds request body contents to bindable object
-// NB: then binding forms take note that this implementation uses standard library form parsing
+// NB: when binding forms take note that this implementation uses standard library form parsing
 // which parses form data from BOTH URL and BODY if content type is not MIMEMultipartForm
 // See non-MIMEMultipartForm: https://golang.org/pkg/net/http/#Request.ParseForm
 // See MIMEMultipartForm: https://golang.org/pkg/net/http/#Request.ParseMultipartForm
@@ -71,27 +80,19 @@ func BindBody(c *Context, target any) (err error) {
 		return
 	}
 
-	// mediatype is found like `mime.ParseMediaType()` does it
-	base, _, _ := strings.Cut(req.Header.Get(HeaderContentType), ";")
-	mediatype := strings.TrimSpace(base)
-
-	switch mediatype {
+	switch bindBodyMediaType(req) {
 	case MIMEApplicationJSON:
 		if err = c.Echo().JSONSerializer.Deserialize(c, target); err != nil {
-			var hErr *HTTPError
-			if errors.As(err, &hErr) {
-				return err
-			}
-			return ErrBadRequest.Wrap(err)
+			return wrapBindBodyError(err)
 		}
 	case MIMEApplicationXML, MIMETextXML:
 		if err = xml.NewDecoder(req.Body).Decode(target); err != nil {
-			return ErrBadRequest.Wrap(err)
+			return wrapBindBodyError(err)
 		}
 	case MIMEApplicationForm:
 		params, err := c.FormValues()
 		if err != nil {
-			return ErrBadRequest.Wrap(err)
+			return wrapBindBodyError(err)
 		}
 		if err = bindData(target, params, "form", nil); err != nil {
 			return ErrBadRequest.Wrap(err)
@@ -99,7 +100,7 @@ func BindBody(c *Context, target any) (err error) {
 	case MIMEMultipartForm:
 		params, err := c.MultipartForm()
 		if err != nil {
-			return ErrBadRequest.Wrap(err)
+			return wrapBindBodyError(err)
 		}
 		if err = bindData(target, params.Value, "form", params.File); err != nil {
 			return ErrBadRequest.Wrap(err)
@@ -108,6 +109,18 @@ func BindBody(c *Context, target any) (err error) {
 		return &HTTPError{Code: http.StatusUnsupportedMediaType}
 	}
 	return nil
+}
+
+func bindBodyMediaType(req *http.Request) string {
+	base, _, _ := strings.Cut(req.Header.Get(HeaderContentType), ";")
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
+func wrapBindBodyError(err error) error {
+	if StatusCode(err) != 0 {
+		return err
+	}
+	return ErrBadRequest.Wrap(err)
 }
 
 // BindHeaders binds HTTP headers to a bindable object
@@ -122,6 +135,22 @@ func BindHeaders(c *Context, target any) error {
 // Binding is done in following order: 1) path params; 2) query params; 3) request body. Each step COULD override previous
 // step bound values. For single source binding use their own methods BindBody, BindQueryParams, BindPathValues.
 func (b *DefaultBinder) Bind(c *Context, target any) error {
+	if err := bindPathAndQuery(c, target); err != nil {
+		req := c.Request()
+		if !errors.Is(err, errUnsupportedBindMapValue) || req.ContentLength == 0 {
+			return err
+		}
+		// Form bodies use the same map binding rules. Other bodies have their
+		// own decoders, and BindBody handles unsupported media types.
+		switch bindBodyMediaType(req) {
+		case MIMEApplicationForm, MIMEMultipartForm:
+			return err
+		}
+	}
+	return BindBody(c, target)
+}
+
+func bindPathAndQuery(c *Context, target any) error {
 	if err := BindPathValues(c, target); err != nil {
 		return err
 	}
@@ -130,11 +159,9 @@ func (b *DefaultBinder) Bind(c *Context, target any) error {
 	// The HTTP method check restores pre-v4.1.11 behavior to avoid these problems (see issue #1670)
 	method := c.Request().Method
 	if method == http.MethodGet || method == http.MethodDelete || method == http.MethodHead || method == QUERY {
-		if err := BindQueryParams(c, target); err != nil {
-			return err
-		}
+		return BindQueryParams(c, target)
 	}
-	return BindBody(c, target)
+	return nil
 }
 
 // bindFieldMeta is the cached, type-level reflection metadata for a single struct field. Reading struct
@@ -210,8 +237,12 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		return nil
 	}
 	hasFiles := len(dataFiles) > 0
-	typ := reflect.TypeOf(destination).Elem()
-	val := reflect.ValueOf(destination).Elem()
+	rv := reflect.ValueOf(destination)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.New("binding destination must be a non-nil pointer")
+	}
+	typ := rv.Type().Elem()
+	val := rv.Elem()
 
 	// Support binding to limited Map destinations:
 	// - map[string][]string,
@@ -220,25 +251,30 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 	// You are better off binding to struct but there are user who want this map feature. Source of data for these cases are:
 	// params,query,header,form as these sources produce string values, most of the time slice of strings, actually.
 	if typ.Kind() == reflect.Map && typ.Key().Kind() == reflect.String {
-		k := typ.Elem().Kind()
-		isElemInterface := k == reflect.Interface
-		isElemString := k == reflect.String
-		isElemSliceOfStrings := k == reflect.Slice && typ.Elem().Elem().Kind() == reflect.String
-		if !isElemSliceOfStrings && !isElemString && !isElemInterface {
-			return nil
+		keyType, elemType := typ.Key(), typ.Elem()
+		stringType := reflect.TypeFor[string]()
+		bindsSlice := elemType.Kind() == reflect.Slice && reflect.TypeFor[[]string]().AssignableTo(elemType)
+		if !bindsSlice && !stringType.AssignableTo(elemType) {
+			return errUnsupportedBindMapValue
 		}
 		if val.IsNil() {
 			val.Set(reflect.MakeMap(typ))
 		}
 		for k, v := range data {
-			if isElemString {
-				val.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(v[0]))
-			} else if isElemInterface {
-				// To maintain backward compatibility, we always bind to the first string value
-				// and not the slice of strings when dealing with map[string]any{}
-				val.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(v[0]))
+			// A scalar destination needs a value. Slice destinations can retain
+			// empty slices, which is their existing binding behavior.
+			if len(v) == 0 && !bindsSlice {
+				continue
+			}
+			key := reflect.ValueOf(k)
+			if keyType != stringType {
+				key = key.Convert(keyType)
+			}
+			if bindsSlice {
+				val.SetMapIndex(key, reflect.ValueOf(v))
 			} else {
-				val.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(v))
+				// map[string]any also receives only the first value.
+				val.SetMapIndex(key, reflect.ValueOf(v[0]))
 			}
 		}
 		return nil
@@ -258,7 +294,7 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 		fm := &meta.fields[fi]
 		structField := val.Field(fm.index)
 		if fm.anonymous {
-			if structField.Kind() == reflect.Pointer {
+			if structField.Kind() == reflect.Pointer && structField.Type().Elem().Kind() == reflect.Struct {
 				structField = structField.Elem()
 			}
 		}
@@ -311,6 +347,17 @@ func bindData(destination any, data map[string][]string, tag string, dataFiles m
 
 		if !exists {
 			continue
+		}
+		if len(inputValue) == 0 {
+			// Preserve custom multi-value unmarshalling, but otherwise treat
+			// entries without values as absent (without allocating pointers).
+			value := structField
+			if structFieldKind != reflect.Pointer {
+				value = structField.Addr()
+			}
+			if _, multiple := value.Interface().(bindMultipleUnmarshaler); !multiple {
+				continue
+			}
 		}
 
 		// NOTE: algorithm here is not particularly sophisticated. It probably does not work with absurd types like `**[]*int`
@@ -427,10 +474,19 @@ func unmarshalInputToField(valueKind reflect.Kind, val string, field reflect.Val
 	}
 
 	fieldIValue := field.Addr().Interface()
-	// Handle time.Time with custom format tag
-	if formatTag != "" {
+	// date-time uses the same TextUnmarshaler as an untagged time.Time.
+	if formatTag != "" && formatTag != "date-time" {
 		if _, isTime := fieldIValue.(*time.Time); isTime {
-			t, err := time.Parse(formatTag, val)
+			// OpenAPI dates and local date-times have no timezone. time.Parse assigns UTC,
+			// as it does for custom layouts without timezone information.
+			layout := formatTag
+			switch formatTag {
+			case "date":
+				layout = "2006-01-02"
+			case "date-time-local":
+				layout = "2006-01-02T15:04:05"
+			}
+			t, err := time.Parse(layout, val)
 			if err != nil {
 				return true, err
 			}

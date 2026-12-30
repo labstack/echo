@@ -83,6 +83,7 @@ type Echo struct {
 	Validator        Validator
 	JSONSerializer   JSONSerializer
 	IPExtractor      IPExtractor
+	SchemeExtractor  SchemeExtractor
 	OnAddRoute       func(route Route) error
 	HTTPErrorHandler HTTPErrorHandler
 	Logger           *slog.Logger
@@ -119,6 +120,9 @@ type Echo struct {
 
 // JSONSerializer is the interface that encodes and decodes JSON to and from interfaces.
 type JSONSerializer interface {
+	// Serialize writes JSON to c.Response(). [Context.JSON], [Context.JSONPretty],
+	// and [Context.JSONP] can supply a wrapped response writer. Use [UnwrapResponse]
+	// to access the underlying [Response], and write through c.Response().
 	Serialize(c *Context, target any, indent string) error
 	Deserialize(c *Context, target any) error
 }
@@ -185,7 +189,6 @@ const (
 	// RouteAny is a special method type that matches any HTTP method in request. Any has lower
 	// priority that other methods that have been registered with Router to that path.
 	RouteAny = "echo_route_any"
-
 )
 
 // Headers
@@ -304,8 +307,15 @@ type Config struct {
 	// IPExtractor defines the strategy for extracting the real client IP address
 	// from requests, particularly important when behind proxies or load balancers.
 	// Used for rate limiting, access control, and logging.
-	// If not set, falls back to checking X-Forwarded-For and X-Real-IP headers.
+	// If not set, the address of the direct peer (http.Request.RemoteAddr) is used.
 	IPExtractor IPExtractor
+
+	// SchemeExtractor defines the strategy for determining the request scheme (`http` or `https`),
+	// particularly important when behind proxies or load balancers that terminate TLS.
+	// Used by Context.Scheme and by the HTTPS redirect, Secure and Proxy middlewares.
+	// If not set, forwarding headers such as `X-Forwarded-Proto` are trusted only from loopback, link-local and
+	// private network addresses and unix sockets. See ExtractSchemeFromHeaders.
+	SchemeExtractor SchemeExtractor
 
 	// FormParseMaxMemory is default value for memory limit that is used
 	// when parsing multipart forms (See (*http.Request).ParseMultipartForm)
@@ -376,6 +386,9 @@ func NewWithConfig(config Config) *Echo {
 	if config.IPExtractor != nil {
 		e.IPExtractor = config.IPExtractor
 	}
+	if config.SchemeExtractor != nil {
+		e.SchemeExtractor = config.SchemeExtractor
+	}
 	if config.FormParseMaxMemory > 0 {
 		e.formParseMaxMemory = config.FormParseMaxMemory
 	}
@@ -441,6 +454,17 @@ func (e *Echo) Router() Router {
 	return e.router
 }
 
+// clearRepresentationHeaders removes headers that described the body the handler
+// meant to send and are wrong for the error body that replaces it. A middleware
+// that encodes the error body sets its own Content-Encoding. Content-Type and
+// validators such as ETag are kept because they can be meant for the error
+// response, for example a vendor media type or a 304.
+func clearRepresentationHeaders(h http.Header) {
+	h.Del(HeaderContentEncoding)
+	h.Del(HeaderContentLength)
+	h.Del(HeaderContentDisposition)
+}
+
 // DefaultHTTPErrorHandler creates new default HTTP error handler implementation. It sends a JSON response
 // with status code. `exposeError` parameter decides if returned message will contain also error message or not
 //
@@ -486,6 +510,8 @@ func DefaultHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 			}
 			result = msg
 		}
+
+		clearRepresentationHeaders(c.Response().Header())
 
 		var cErr error
 		if c.Request().Method == http.MethodHead { // Issue #608
@@ -616,14 +642,12 @@ func (e *Echo) Match(methods []string, path string, handler HandlerFunc, middlew
 }
 
 // Static registers a new route with path prefix to serve static files from the provided root directory.
+//
+// A pathPrefix without a trailing slash, such as "/assets", serves "/assets" (redirected to "/assets/") and the paths
+// below "/assets/", but not sibling paths such as "/assetsadmin/file".
 func (e *Echo) Static(pathPrefix, fsRoot string, middleware ...MiddlewareFunc) RouteInfo {
 	subFs := MustSubFS(e.Filesystem, fsRoot)
-	return e.Add(
-		http.MethodGet,
-		pathPrefix+"*",
-		StaticDirectoryHandler(subFs, !e.enablePathUnescapingStaticFiles),
-		middleware...,
-	)
+	return e.StaticFS(pathPrefix, subFs, middleware...)
 }
 
 // StaticFS registers a new route with path prefix to serve static files from the provided file system.
@@ -632,12 +656,37 @@ func (e *Echo) Static(pathPrefix, fsRoot string, middleware ...MiddlewareFunc) R
 // prefix for directory path. This is necessary as `//go:embed assets/images` embeds files with paths
 // including `assets/images` as their prefix.
 func (e *Echo) StaticFS(pathPrefix string, filesystem fs.FS, middleware ...MiddlewareFunc) RouteInfo {
-	return e.Add(
-		http.MethodGet,
-		pathPrefix+"*",
-		StaticDirectoryHandler(filesystem, !e.enablePathUnescapingStaticFiles),
-		middleware...,
-	)
+	h := StaticDirectoryHandler(filesystem, !e.enablePathUnescapingStaticFiles)
+	for _, p := range staticRoutePaths(e.router, pathPrefix, pathPrefix) {
+		e.Add(http.MethodGet, p, h, middleware...)
+	}
+	return e.Add(http.MethodGet, staticWildcardPath(pathPrefix, pathPrefix), h, middleware...)
+}
+
+// staticWildcardPath returns the route, relative to pathPrefix, that serves the files of a static directory mounted
+// at fullPrefix (pathPrefix plus any group prefix). A mount point without a trailing slash gets prefix+"/*" rather than
+// prefix+"*", so the router never matches a sibling path such as "/assetsadmin/file" for "/assets" and serves it from
+// "<root>/admin/file", around a guard on "/assets/admin" (GHSA-76qj-xf66-r429).
+func staticWildcardPath(pathPrefix, fullPrefix string) string {
+	if fullPrefix == "" || strings.HasSuffix(fullPrefix, "/") {
+		return pathPrefix + "*"
+	}
+	return pathPrefix + "/*"
+}
+
+// staticRoutePaths returns the extra route for a mount point without a trailing slash: the prefix itself, which
+// redirects to prefix+"/". It is left out when a GET or Any route is already registered there.
+func staticRoutePaths(router Router, pathPrefix, fullPrefix string) []string {
+	if fullPrefix == "" || strings.HasSuffix(fullPrefix, "/") {
+		return nil
+	}
+	full := normalizePathSlash(fullPrefix)
+	for _, r := range router.Routes() {
+		if normalizePathSlash(r.Path) == full && (r.Method == http.MethodGet || r.Method == RouteAny) {
+			return nil
+		}
+	}
+	return []string{pathPrefix}
 }
 
 // StaticDirectoryHandler creates handler function to serve files from provided file system
@@ -654,12 +703,21 @@ func (e *Echo) StaticFS(pathPrefix string, filesystem fs.FS, middleware ...Middl
 func StaticDirectoryHandler(fileSystem fs.FS, disablePathUnescaping bool) HandlerFunc {
 	return func(c *Context) error {
 		p := c.Param("*")
+		// The router matches the path as it was sent, but the file name is resolved with path.Clean(). A path with a
+		// ".", ".." or empty segment could therefore reach a file under a route that the router never matched, for
+		// example `/assets/../admin/private.txt` bypassing a guarded `/admin/*` route (GHSA-3pmx-cf9f-34xr).
+		if hasUncleanPath(c.Request()) || hasUncleanWildcardPath(p, c.Path()) {
+			return ErrNotFound
+		}
 		if !disablePathUnescaping { // when router is already unescaping we do not want to do is twice
 			tmpPath, err := url.PathUnescape(p)
 			if err != nil {
 				return fmt.Errorf("failed to unescape path variable: %w", err)
 			}
 			p = tmpPath
+			if hasUncleanWildcardPath(p, c.Path()) { // unescaping can create dot or empty segments
+				return ErrNotFound
+			}
 		}
 
 		// fs.FS.Open() already assumes that file names are relative to FS root path and considers name with prefix `/`
@@ -807,7 +865,11 @@ func (e *Echo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serveHTTP implements `http.Handler` interface, which serves HTTP requests.
 func (e *Echo) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c := e.contextPool.Get().(*Context)
-	defer e.contextPool.Put(c)
+	defer func() {
+		// Drop the request's path values before pooling so an idle Context does not keep them alive.
+		c.clearPathValues()
+		e.contextPool.Put(c)
+	}()
 
 	c.Reset(r, w)
 
@@ -962,10 +1024,86 @@ func MustSubFS(currentFs fs.FS, fsRoot string) fs.FS {
 }
 
 func sanitizeURI(uri string) string {
+	// Browsers remove tab and newline characters from URLs, so `/\t/example.com` is `//example.com` to them and a
+	// control character could hide the double slash from the check below. Percent-encode C0 control characters and
+	// DEL first; the browser then requests the same path.
+	uri = escapeControlChars(uri)
 	// double slash `\\`, `//` or even `\/` is absolute uri for browsers and by redirecting request to that uri
 	// we are vulnerable to open redirect attack. so replace all slashes from the beginning with single slash
 	if len(uri) > 1 && (uri[0] == '\\' || uri[0] == '/') && (uri[1] == '\\' || uri[1] == '/') {
 		uri = "/" + strings.TrimLeft(uri, `/\`)
 	}
 	return uri
+}
+
+// escapeControlChars percent-encodes C0 control characters and DEL in s.
+// Keep in sync with the copy in middleware/slash.go.
+func escapeControlChars(s string) string {
+	i := 0
+	for i < len(s) && s[i] >= 0x20 && s[i] != 0x7f {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for ; i < len(s); i++ {
+		if ch := s[i]; ch < 0x20 || ch == 0x7f {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[ch>>4])
+			b.WriteByte(hexDigits[ch&0x0f])
+		} else {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+// hasDotOrEmptySegment reports whether URL path p has a ".", ".." or empty segment, or a segment with a "." or ".."
+// part between backslashes (e.g. `..\x`). A single leading and a single trailing slash are allowed.
+// Keep in sync with the copy in middleware/static.go.
+func hasDotOrEmptySegment(p string) bool {
+	if strings.HasPrefix(p, "//") {
+		return true
+	}
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimSuffix(p, "/")
+	if p == "" {
+		return false
+	}
+	for segment := range strings.SplitSeq(p, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return true
+		}
+		// A backslash is a literal character in fs.FS names, but a filesystem that wrongly treats it as a separator
+		// (for example one built on filepath.Join on Windows) would resolve `..\` outside its root.
+		if strings.Contains(segment, `\`) {
+			for part := range strings.SplitSeq(segment, `\`) {
+				if part == "." || part == ".." {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasUncleanPath checks both request path representations for ".", ".." or empty segments.
+// Router configuration and parameter unescaping can select either representation. Validating only RawPath would
+// miss an empty segment in URL.Path, allowing filesystem cleanup to resolve a path the router never matched.
+func hasUncleanPath(req *http.Request) bool {
+	if hasDotOrEmptySegment(req.URL.Path) {
+		return true
+	}
+	return req.URL.RawPath != "" && hasDotOrEmptySegment(req.URL.RawPath)
+}
+
+// hasUncleanWildcardPath accounts for the slash already consumed by a route ending in /*.
+// A leading slash in that wildcard is an empty segment, while a prefix such as /assets* may legitimately capture /file.
+// Keep in sync with the copy in middleware/static.go.
+func hasUncleanWildcardPath(p, routePath string) bool {
+	return (strings.HasSuffix(routePath, "/*") && strings.HasPrefix(p, "/")) || hasDotOrEmptySegment(p)
 }

@@ -5,9 +5,11 @@ package echo
 
 import (
 	"bytes"
+	stdContext "context"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -21,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"text/template"
 	"time"
 
@@ -192,6 +195,53 @@ func TestContextStream(t *testing.T) {
 	}
 }
 
+func TestContextStreamSourceError(t *testing.T) {
+	streamErr := NewHTTPError(http.StatusServiceUnavailable, "stream unavailable")
+	tests := []struct {
+		name        string
+		reader      io.Reader
+		status      int
+		contentType string
+		body        string
+	}{
+		{
+			name:        "before any bytes",
+			reader:      iotest.ErrReader(streamErr),
+			status:      http.StatusServiceUnavailable,
+			contentType: MIMEApplicationJSON,
+			body:        "{\"message\":\"stream unavailable\"}\n",
+		},
+		{
+			name:        "after the first chunk",
+			reader:      io.MultiReader(strings.NewReader("chunk"), iotest.ErrReader(streamErr)),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+			body:        "chunk",
+		},
+		{
+			name:        "empty stream",
+			reader:      strings.NewReader(""),
+			status:      http.StatusCreated,
+			contentType: MIMEOctetStream,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New()
+			e.GET("/", func(c *Context) error {
+				return c.Stream(http.StatusCreated, MIMEOctetStream, tt.reader)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+			assert.Equal(t, tt.status, rec.Code)
+			assert.Equal(t, tt.contentType, rec.Result().Header.Get(HeaderContentType))
+			assert.Equal(t, tt.body, rec.Body.String())
+		})
+	}
+}
+
 func TestContextHTML(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -258,6 +308,64 @@ func TestContextJSONWithNotEchoResponse(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rec.Code) // status code must not be sent to the client
 	assert.Empty(t, rec.Body.String())       // body must not be sent to the client
+}
+
+func TestContextJSONP_callbackValidation(t *testing.T) {
+	var testCases = []struct {
+		name          string
+		givenCallback string
+		expectValid   bool
+	}{
+		{name: "simple identifier", givenCallback: "callback", expectValid: true},
+		{name: "jQuery style", givenCallback: "jQuery331_1700000000000", expectValid: true},
+		{name: "dollar", givenCallback: "$", expectValid: true},
+		{name: "underscore prefix", givenCallback: "_cb", expectValid: true},
+		{name: "dotted path", givenCallback: "ns.handlers.cb", expectValid: true},
+		{name: "empty", givenCallback: "", expectValid: true},
+		{name: "function call injection", givenCallback: "alert(1)//", expectValid: false},
+		{name: "statement injection", givenCallback: "cb;alert(1)", expectValid: false},
+		{name: "html", givenCallback: "<script>", expectValid: false},
+		{name: "space", givenCallback: "a b", expectValid: false},
+		{name: "dash", givenCallback: "a-b", expectValid: false},
+		{name: "leading digit", givenCallback: "1abc", expectValid: false},
+		{name: "digit after dot", givenCallback: "a.1b", expectValid: false},
+		{name: "leading dot", givenCallback: ".cb", expectValid: false},
+		{name: "trailing dot", givenCallback: "cb.", expectValid: false},
+		{name: "double dot", givenCallback: "a..b", expectValid: false},
+		{name: "brackets", givenCallback: "a[0]", expectValid: false},
+		{name: "newline", givenCallback: "cb\nalert(1)", expectValid: false},
+		{name: "non-ASCII", givenCallback: "caf\u00e9", expectValid: false},
+	}
+
+	for _, tc := range testCases {
+		for _, method := range []string{"JSONP", "JSONPBlob"} {
+			t.Run(method+" "+tc.name, func(t *testing.T) {
+				e := New()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				c := e.NewContext(req, rec)
+
+				var err error
+				if method == "JSONP" {
+					err = c.JSONP(http.StatusOK, tc.givenCallback, user{ID: 1, Name: "Jon Snow"})
+				} else {
+					err = c.JSONPBlob(http.StatusOK, tc.givenCallback, []byte(userJSON))
+				}
+
+				if tc.expectValid {
+					assert.NoError(t, err)
+					assert.Equal(t, http.StatusOK, rec.Code)
+					assert.Equal(t, "nosniff", rec.Header().Get(HeaderXContentTypeOptions))
+					assert.True(t, strings.HasPrefix(rec.Body.String(), tc.givenCallback+"("))
+					return
+				}
+				assert.ErrorIs(t, err, ErrInvalidJSONPCallback)
+				assert.Equal(t, http.StatusBadRequest, StatusCode(err))
+				assert.Equal(t, 0, rec.Body.Len())
+				assert.Equal(t, "", rec.Header().Get(HeaderContentType))
+			})
+		}
+	}
 }
 
 func TestContextJSONPretty(t *testing.T) {
@@ -385,6 +493,198 @@ func TestContextXMLBlob(t *testing.T) {
 		assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
 		assert.Equal(t, xml.Header+userXML, rec.Body.String())
 	}
+}
+
+func TestContextXMLErrorsOut(t *testing.T) {
+	e := New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, rec)
+
+	err := c.XML(http.StatusAccepted, map[string]string{"title": "example"})
+	assert.Error(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code) // status code must not be sent to the client
+	assert.Empty(t, rec.Body.String())
+	assert.Empty(t, rec.Header().Get(HeaderContentType))
+}
+
+type xmlDirectWrite struct {
+	c *Context
+}
+
+func (x xmlDirectWrite) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	if _, err := x.c.Response().Write([]byte("<!--before-->")); err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLDeclarationBeforeDirectWrite(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c := New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+	err := c.XML(http.StatusAccepted, xmlDirectWrite{c: c})
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, xml.Header+"<!--before--><xmlDirectWrite>ok</xmlDirectWrite>", rec.Body.String())
+}
+
+func TestContextXMLNilWritesDeclaration(t *testing.T) {
+	e := New()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	c := e.NewContext(req, rec)
+
+	err := c.XML(http.StatusAccepted, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Equal(t, xml.Header, rec.Body.String())
+}
+
+func TestContextXMLEncodeErrorReachesErrorHandler(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, map[string]string{"title": "example"})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	assert.JSONEq(t, `{"message":"Internal Server Error"}`, rec.Body.String())
+}
+
+func TestContextXMLPrettyEncodeErrorReachesErrorHandler(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XMLPretty(http.StatusAccepted, map[string]string{"title": "example"}, "  ")
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, MIMEApplicationJSON, rec.Header().Get(HeaderContentType))
+	assert.JSONEq(t, `{"message":"Internal Server Error"}`, rec.Body.String())
+}
+
+type xmlFlushThenFail struct{}
+
+func (xmlFlushThenFail) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	if err := enc.EncodeToken(start); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.CharData("partial")); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.EndElement{Name: start.Name}); err != nil {
+		return err
+	}
+	if err := enc.Flush(); err != nil {
+		return err
+	}
+	return errors.New("after flush")
+}
+
+func TestContextXMLErrorAfterFlushKeepsWrittenResponse(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, xmlFlushThenFail{})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Contains(t, rec.Body.String(), xml.Header)
+	assert.Contains(t, rec.Body.String(), "<xmlFlushThenFail>partial</xmlFlushThenFail>")
+	assert.NotContains(t, rec.Body.String(), "Internal Server Error")
+}
+
+// xmlHTTPFlushThenElement flushes the HTTP response before the encoder writes an element.
+// That is a different boundary from enc.Flush, which already wrote the declaration.
+type xmlHTTPFlushThenElement struct {
+	c *Context
+}
+
+func (x xmlHTTPFlushThenElement) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	http.NewResponseController(x.c.Response()).Flush()
+	if err := enc.EncodeToken(start); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.CharData("ok")); err != nil {
+		return err
+	}
+	if err := enc.EncodeToken(xml.EndElement{Name: start.Name}); err != nil {
+		return err
+	}
+	return enc.Flush()
+}
+
+func TestContextXMLHTTPFlushPinsContentType(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusAccepted, xmlHTTPFlushThenElement{c: c})
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	res := rec.Result()
+	defer res.Body.Close()
+	assert.Equal(t, http.StatusAccepted, res.StatusCode)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, res.Header.Get(HeaderContentType))
+	body, err := io.ReadAll(res.Body)
+	assert.NoError(t, err)
+	assert.Contains(t, string(body), xml.Header)
+	assert.Contains(t, string(body), "<xmlHTTPFlushThenElement>ok</xmlHTTPFlushThenElement>")
+	assert.NotContains(t, string(body), "Internal Server Error")
+}
+
+type xmlWrappedResponse struct {
+	http.ResponseWriter
+}
+
+// xmlNestedThroughWrapper replaces the active response with a wrapper and then
+// calls c.XML again, the way a marshaler that decorates the response would.
+type xmlNestedThroughWrapper struct {
+	c *Context
+}
+
+func (x xmlNestedThroughWrapper) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
+	orig := x.c.Response()
+	x.c.SetResponse(xmlWrappedResponse{orig})
+	err := x.c.XML(http.StatusOK, user{ID: 1, Name: "Jon Snow"})
+	x.c.SetResponse(orig)
+	if err != nil {
+		return err
+	}
+	return enc.EncodeElement("ok", start)
+}
+
+func TestContextXMLNestedThroughReplacedResponse(t *testing.T) {
+	e := New()
+	e.GET("/", func(c *Context) error {
+		return c.XML(http.StatusOK, xmlNestedThroughWrapper{c: c})
+	})
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("nested XML call through a replaced response writer did not return")
+	}
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, MIMEApplicationXMLCharsetUTF8, rec.Header().Get(HeaderContentType))
+	assert.Contains(t, rec.Body.String(), userXML)
+	assert.Contains(t, rec.Body.String(), "<xmlNestedThroughWrapper>ok</xmlNestedThroughWrapper>")
+	assert.NotContains(t, rec.Body.String(), "Internal Server Error")
 }
 
 func TestContextXMLWithEmptyIntent(t *testing.T) {
@@ -816,6 +1116,44 @@ func TestContextFormValue(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestContext_SetRequestQueryParams(t *testing.T) {
+	for _, replaceRequest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaceRequest=%v", replaceRequest), func(t *testing.T) {
+			e := New()
+			e.Use(func(next HandlerFunc) HandlerFunc {
+				return func(c *Context) error {
+					assert.Equal(t, "1", c.QueryParams().Get("page"))
+					req := c.Request()
+					if replaceRequest {
+						req = req.Clone(req.Context())
+					}
+					req.URL.RawQuery = "page=2&tag=new&tag=updated"
+					c.SetRequest(req)
+					return next(c)
+				}
+			})
+			e.GET("/", func(c *Context) error {
+				assert.Equal(t, "page=2&tag=new&tag=updated", c.QueryString())
+				assert.Equal(t, "2", c.QueryParam("page"))
+				assert.Equal(t, "missing", c.QueryParamOr("old", "missing"))
+				assert.Equal(t, url.Values{"page": {"2"}, "tag": {"new", "updated"}}, c.QueryParams())
+				var query struct {
+					Page int      `query:"page" json:"page"`
+					Tags []string `query:"tag" json:"tags"`
+				}
+				if err := BindQueryParams(c, &query); err != nil {
+					return err
+				}
+				return c.JSON(http.StatusOK, query)
+			})
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/?page=1&old=value", nil))
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.JSONEq(t, `{"page":2,"tags":["new","updated"]}`, rec.Body.String())
+		})
+	}
+}
+
 func TestContext_QueryParams(t *testing.T) {
 	var testCases = []struct {
 		expect   url.Values
@@ -1061,10 +1399,137 @@ func TestContext_Validate(t *testing.T) {
 	e := New()
 	c := e.NewContext(nil, nil)
 
-	assert.Error(t, c.Validate(struct{}{}))
+	assert.ErrorIs(t, c.Validate(struct{}{}), ErrValidatorNotRegistered)
+	assert.ErrorIs(t, c.ValidateCtx(struct{}{}), ErrValidatorNotRegistered)
 
 	e.Validator = &validator{}
 	assert.NoError(t, c.Validate(struct{}{}))
+	assert.NoError(t, c.ValidateCtx(struct{}{}))
+}
+
+type validationFunc func(any) error
+
+func (v validationFunc) Validate(i any) error { return v(i) }
+
+type contextValidator struct {
+	validationFunc
+	validateCtx func(stdContext.Context, any) error
+}
+
+func (v contextValidator) ValidateCtx(ctx stdContext.Context, i any) error {
+	return v.validateCtx(ctx, i)
+}
+
+func TestContext_Validate_legacyError(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	payload := &struct{ Name string }{Name: "Jon Snow"}
+	wantErr := errors.New("validation failed")
+	e.Validator = validationFunc(func(i any) error {
+		assert.Same(t, payload, i)
+		return wantErr
+	})
+	assert.Same(t, wantErr, c.Validate(payload))
+	assert.Same(t, wantErr, c.ValidateCtx(payload))
+}
+
+type validationWrapper struct {
+	contextValidator
+	err error
+}
+
+func (v validationWrapper) Validate(any) error { return v.err }
+
+func TestContext_Validate_wrapper(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	wantErr := errors.New("wrapper validation failed")
+	e.Validator = validationWrapper{
+		contextValidator: contextValidator{
+			validateCtx: func(stdContext.Context, any) error {
+				t.Fatal("Validate must not call an embedded ValidateCtx method")
+				return nil
+			},
+		},
+		err: wantErr,
+	}
+	assert.Same(t, wantErr, c.Validate(struct{}{}))
+}
+
+func TestContext_ValidateCtx_withContext(t *testing.T) {
+	ctx, cancel := stdContext.WithCancel(stdContext.Background())
+	defer cancel()
+	e := New()
+	c := e.NewContext(nil, nil)
+	c.SetRequest(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+	payload := &struct{ Name string }{Name: "Jon Snow"}
+	wantErr := errors.New("validation failed")
+	calls := 0
+	e.Validator = contextValidator{
+		validationFunc: func(any) error {
+			t.Fatal("Validate must not be called when ValidateCtx is implemented")
+			return nil
+		},
+		validateCtx: func(got stdContext.Context, i any) error {
+			calls++
+			assert.Same(t, ctx, got)
+			assert.Same(t, payload, i)
+			return wantErr
+		},
+	}
+
+	assert.Same(t, wantErr, c.ValidateCtx(payload))
+	assert.Equal(t, 1, calls)
+
+	cancel()
+	assert.Same(t, wantErr, c.ValidateCtx(payload))
+	assert.Equal(t, 2, calls)
+}
+
+func TestContext_ValidateCtx_requestReplacement(t *testing.T) {
+	firstCtx, cancelFirst := stdContext.WithCancel(stdContext.Background())
+	defer cancelFirst()
+	secondCtx, cancelSecond := stdContext.WithCancel(stdContext.Background())
+	defer cancelSecond()
+
+	e := New()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(firstCtx), nil)
+	var gotCtx stdContext.Context
+	e.Validator = contextValidator{
+		validationFunc: func(any) error {
+			t.Fatal("Validate must not be called when ValidateCtx is implemented")
+			return nil
+		},
+		validateCtx: func(ctx stdContext.Context, _ any) error {
+			gotCtx = ctx
+			return nil
+		},
+	}
+
+	assert.NoError(t, c.ValidateCtx(struct{}{}))
+	assert.Same(t, firstCtx, gotCtx)
+
+	c.SetRequest(c.Request().WithContext(secondCtx))
+	assert.NoError(t, c.ValidateCtx(struct{}{}))
+	assert.Same(t, secondCtx, gotCtx)
+}
+
+func TestContext_ValidateCtx_withoutRequest(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	var gotCtx stdContext.Context
+	e.Validator = contextValidator{
+		validateCtx: func(ctx stdContext.Context, i any) error {
+			gotCtx = ctx
+			return nil
+		},
+	}
+
+	assert.NoError(t, c.ValidateCtx(struct{}{}))
+	if assert.NotNil(t, gotCtx) {
+		assert.NoError(t, gotCtx.Err())
+		assert.Nil(t, gotCtx.Done())
+	}
 }
 
 func TestContext_QueryString(t *testing.T) {
@@ -1091,10 +1556,11 @@ func TestContext_Request(t *testing.T) {
 
 func TestContext_Scheme(t *testing.T) {
 	var testCases = []struct {
-		name         string
-		givenIsTLS   bool
-		givenHeaders http.Header
-		expect       string
+		name            string
+		givenIsTLS      bool
+		givenRemoteAddr string // defaults to a trusted reverse proxy in a private network
+		givenHeaders    http.Header
+		expect          string
 	}{
 		{
 			name:         "defaults to http without TLS or headers",
@@ -1138,7 +1604,7 @@ func TestContext_Scheme(t *testing.T) {
 			givenHeaders: http.Header{
 				HeaderXForwardedProto: []string{"HTTPS"},
 			},
-			expect: "HTTPS",
+			expect: "https", // lowercase, so `Scheme() == "https"` checks (HTTPSRedirect, Secure) work
 		},
 		{
 			name:       "uses X-Forwarded-Proto ws",
@@ -1157,13 +1623,35 @@ func TestContext_Scheme(t *testing.T) {
 			expect: "wss",
 		},
 		{
-			name:       "ignores invalid X-Forwarded-Proto and uses X-Forwarded-Protocol",
+			name:       "invalid X-Forwarded-Proto falls back to http, not to other headers",
 			givenIsTLS: false,
 			givenHeaders: http.Header{
 				HeaderXForwardedProto:    []string{"ftp"},
 				HeaderXForwardedProtocol: []string{"https"},
 			},
-			expect: "https",
+			expect: "http",
+		},
+		{
+			name: "uses last value of comma separated X-Forwarded-Proto (added by the nearest proxy)",
+			givenHeaders: http.Header{
+				HeaderXForwardedProto: []string{"https, http"},
+			},
+			expect: "http",
+		},
+		{
+			name: "uses last X-Forwarded-Proto header line (added by the nearest proxy)",
+			givenHeaders: http.Header{
+				HeaderXForwardedProto: []string{"https", "http"},
+			},
+			expect: "http",
+		},
+		{
+			name: "X-Forwarded-Ssl can not override X-Forwarded-Proto list",
+			givenHeaders: http.Header{
+				HeaderXForwardedProto: []string{"http, http"},
+				HeaderXForwardedSsl:   []string{"on"},
+			},
+			expect: "http",
 		},
 		{
 			name:       "uses X-Forwarded-Protocol",
@@ -1244,11 +1732,70 @@ func TestContext_Scheme(t *testing.T) {
 			},
 			expect: "https",
 		},
+		{
+			name:            "ignores X-Forwarded-Proto from untrusted client",
+			givenRemoteAddr: "203.0.113.10:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"https"}},
+			expect:          "http",
+		},
+		{
+			name:            "ignores X-Forwarded-Protocol from untrusted client",
+			givenRemoteAddr: "203.0.113.10:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProtocol: []string{"https"}},
+			expect:          "http",
+		},
+		{
+			name:            "ignores X-Forwarded-Ssl from untrusted client",
+			givenRemoteAddr: "203.0.113.10:1234",
+			givenHeaders:    http.Header{HeaderXForwardedSsl: []string{"on"}},
+			expect:          "http",
+		},
+		{
+			name:            "ignores X-Url-Scheme from untrusted client",
+			givenRemoteAddr: "203.0.113.10:1234",
+			givenHeaders:    http.Header{HeaderXUrlScheme: []string{"https"}},
+			expect:          "http",
+		},
+		{
+			name:            "returns https for TLS from untrusted client",
+			givenIsTLS:      true,
+			givenRemoteAddr: "203.0.113.10:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"http"}},
+			expect:          "https",
+		},
+		{
+			name:            "trusts X-Forwarded-Proto from loopback",
+			givenRemoteAddr: "127.0.0.1:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"https"}},
+			expect:          "https",
+		},
+		{
+			name:            "trusts X-Forwarded-Proto from IPv6 loopback",
+			givenRemoteAddr: "[::1]:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"https"}},
+			expect:          "https",
+		},
+		{
+			name:            "trusts X-Forwarded-Proto from unix socket peer",
+			givenRemoteAddr: "@",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"https"}},
+			expect:          "https",
+		},
+		{
+			name:            "ignores X-Forwarded-Proto from unparsable remote address",
+			givenRemoteAddr: "not-an-ip:1234",
+			givenHeaders:    http.Header{HeaderXForwardedProto: []string{"https"}},
+			expect:          "http",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "10.0.0.1:1234"
+			if tc.givenRemoteAddr != "" {
+				req.RemoteAddr = tc.givenRemoteAddr
+			}
 			if tc.givenHeaders != nil {
 				req.Header = tc.givenHeaders
 			}
@@ -1373,6 +1920,28 @@ func TestContext_RealIP(t *testing.T) {
 				RemoteAddr: "[2001:db8::113:1]:8080",
 			},
 			expect: "2001:db8::113:199",
+		},
+		{
+			name:            "ip from X-Real-IP header over unix socket",
+			givenIPExtrator: ExtractIPFromRealIPHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.199"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
+		},
+		{
+			name:            "ip from X-Forwarded-For header over unix socket",
+			givenIPExtrator: ExtractIPFromXFFHeader(),
+			whenReq: &http.Request{
+				Header: http.Header{
+					HeaderXForwardedFor: []string{"203.0.113.199, 10.0.0.1"},
+				},
+				RemoteAddr: "@",
+			},
+			expect: "203.0.113.199",
 		},
 	}
 	for _, tc := range testCases {
@@ -1552,4 +2121,26 @@ func TestRouteInfo(t *testing.T) {
 	expect = c.RouteInfo()
 	orgRI.Name = "changed"
 	assert.NotEqual(t, expect, c.RouteInfo())
+}
+
+func TestContextResetClearsPathValuesBackingArray(t *testing.T) {
+	e := New()
+	c := e.NewContext(nil, nil)
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "12345"},
+		{Name: "token", Value: "secret-value"},
+	})
+	// Shortening the slice leaves the previous second element in spare capacity.
+	c.SetPathValues(PathValues{
+		{Name: "id", Value: "67890"},
+	})
+
+	origCap := cap(*c.pathValues)
+	c.Reset(nil, nil)
+
+	assert.Empty(t, *c.pathValues)
+	assert.Equal(t, origCap, cap(*c.pathValues))
+	for i, pv := range (*c.pathValues)[:cap(*c.pathValues)] {
+		assert.Equal(t, PathValue{}, pv, "pathValues backing array element %d should be zeroed", i)
+	}
 }

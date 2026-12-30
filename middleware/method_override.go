@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/labstack/echo/v5"
 )
@@ -35,7 +36,11 @@ var DefaultMethodOverrideConfig = MethodOverrideConfig{
 // MethodOverride  middleware checks for the overridden method from the request and
 // uses it instead of the original method.
 //
-// For security reasons, only `POST` method can be overridden.
+// For security reasons, only `POST` method can be overridden, and it cannot be overridden to `GET`, `HEAD`,
+// `OPTIONS`, `TRACE` or `CONNECT`. Otherwise a cross-site form POST could skip checks that apply only to
+// state-changing methods, such as the CSRF middleware.
+//
+// Register it with Echo#Pre so that routing uses the overridden method.
 func MethodOverride() echo.MiddlewareFunc {
 	return MethodOverrideWithConfig(DefaultMethodOverrideConfig)
 }
@@ -64,13 +69,24 @@ func (config MethodOverrideConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			req := c.Request()
 			if req.Method == http.MethodPost {
 				m := config.Getter(c)
-				if m != "" {
+				if m != "" && !isForbiddenOverrideMethod(m) {
 					req.Method = m
 				}
 			}
 			return next(c)
 		}
 	}, nil
+}
+
+// isForbiddenOverrideMethod reports whether POST must not be overridden to method m. Safe methods (and CONNECT) are
+// forbidden because middlewares such as CSRF do not check them.
+func isForbiddenOverrideMethod(m string) bool {
+	for _, forbidden := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodConnect} {
+		if strings.EqualFold(m, forbidden) {
+			return true
+		}
+	}
+	return false
 }
 
 // MethodFromHeader is a `MethodOverrideGetter` that gets overridden method from
@@ -85,6 +101,11 @@ func MethodFromHeader(header string) MethodOverrideGetter {
 // form parameter.
 func MethodFromForm(param string) MethodOverrideGetter {
 	return func(c *echo.Context) string {
+		// Delegate to Context.FormValue so this path is consistent with
+		// FormValue and FormFieldBinder: an already-initialized form is
+		// reused, otherwise the form is parsed once with the configured
+		// FormParseMaxMemory, and partially parsed values (e.g. from the
+		// URL query) survive a parse failure.
 		return c.FormValue(param)
 	}
 }

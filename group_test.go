@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -496,8 +497,8 @@ func TestGroup_Static(t *testing.T) {
 	g := e.Group("/books")
 	ri := g.Static("/download", "_fixture")
 	assert.Equal(t, http.MethodGet, ri.Method)
-	assert.Equal(t, "/books/download*", ri.Path)
-	assert.Equal(t, "GET:/books/download*", ri.Name)
+	assert.Equal(t, "/books/download/*", ri.Path)
+	assert.Equal(t, "GET:/books/download/*", ri.Name)
 	assert.Equal(t, []string{"*"}, ri.Parameters)
 
 	req := httptest.NewRequest(http.MethodGet, "/books/download/index.html", nil)
@@ -532,9 +533,9 @@ func TestGroup_StaticMultiTest(t *testing.T) {
 			name:                 "ok, without prefix",
 			givenPrefix:          "",
 			givenRoot:            "_fixture/images",
-			whenURL:              "/testwalle.png", // `/test` + `*` creates route `/test*` witch matches `/testwalle.png`
-			expectStatus:         http.StatusOK,
-			expectBodyStartsWith: string([]byte{0x89, 0x50, 0x4e, 0x47}),
+			whenURL:              "/testwalle.png", // must not match the group's `/test/*` route (GHSA-76qj-xf66-r429)
+			expectStatus:         http.StatusNotFound,
+			expectBodyStartsWith: "{\"message\":\"Not Found\"}\n",
 		},
 		{
 			name:                 "nok, without prefix does not serve dir index",
@@ -981,4 +982,31 @@ func TestGroup_RouteNotFoundUsesRouterConfig(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Equal(t, "custom-404 POST /v0/*", rec.Body.String())
 	assert.True(t, middlewareCalled, "group middleware must wrap the auto 404 route")
+}
+
+func TestGroup_StaticFS_dotAndEmptySegments(t *testing.T) {
+	// GHSA-3pmx-cf9f-34xr: Group.StaticFS uses StaticDirectoryHandler, which must not serve paths with dot or empty
+	// segments that path.Clean() would resolve under a guarded route.
+	e := New()
+	g := e.Group("/g")
+	g.StaticFS("/", fstest.MapFS{"admin/secret.txt": {Data: []byte("SECRET")}, "x/file.txt": {Data: []byte("x")}})
+	g.GET("/admin/*", func(c *Context) error {
+		return ErrForbidden
+	})
+
+	for _, p := range []string{"/g/x/../admin/secret.txt", "/g/./admin/secret.txt", "/g//admin/secret.txt"} {
+		t.Run(p, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.URL.Path = p
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusNotFound, rec.Code)
+			assert.NotContains(t, rec.Body.String(), "SECRET")
+		})
+	}
+	req := httptest.NewRequest(http.MethodGet, "/g/x/file.txt", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	assert.Equal(t, "x", rec.Body.String())
 }

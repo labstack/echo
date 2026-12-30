@@ -367,9 +367,12 @@ func (config RequestLoggerConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				}
 			}
 			if logFormValues {
+				// The form is parsed on the request that the handler used, which a middleware (e.g. ContextTimeout)
+				// may have replaced with c.SetRequest, so read it from the context like the query params above.
+				form := c.Request().Form
 				v.FormValues = map[string][]string{}
 				for _, formValue := range config.LogFormValues {
-					if values, ok := req.Form[formValue]; ok {
+					if values, ok := form[formValue]; ok {
 						v.FormValues[formValue] = values
 					}
 				}

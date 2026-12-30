@@ -50,6 +50,10 @@ func TestGetRawQueryParamMatchesStdlib(t *testing.T) {
 		"q=%E4%B8%AD%E6%96%87", // unicode value
 		"empty=&x=1",
 		"a=1&&b=2", // empty segment
+
+		"na%6De=1&name=2",      // escaped key is longer than the name it matches
+		"names=1&nam=2&name=3", // keys that are longer or shorter than the name
+		"n%61me=a;b&name=2",    // escaped key in a segment with a raw ';'
 	}
 	names := []string{"a", "b", "c", "d", "e", "name", "age", "q", "empty", "x", "a=b", "missing", ""}
 
@@ -62,5 +66,14 @@ func TestGetRawQueryParamMatchesStdlib(t *testing.T) {
 				t.Errorf("getRawQueryParam(%q, %q) = %q; url.Values.Get = %q", q, name, got, exp)
 			}
 		}
+	}
+}
+
+// BenchmarkQueryParam_EscapedKeySemicolon measures a segment with an escaped key and a raw ';',
+// which url.ParseQuery rejects. The fast path must skip it before it unescapes the key.
+func BenchmarkQueryParam_EscapedKeySemicolon(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = getRawQueryParam("n%61me=a;b&name=2", "name")
 	}
 }

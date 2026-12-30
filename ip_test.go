@@ -6,6 +6,7 @@ package echo
 import (
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -590,6 +591,46 @@ func TestExtractIPFromRealIPHeader(t *testing.T) {
 			},
 			expectIP: "2001:db8::113:199",
 		},
+		{
+			name: "request is from untrusted external IP attempting to spoof loopback in X-Real-Ip, extract IP from remote addr",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"127.0.0.1"},
+				},
+				RemoteAddr: "203.0.113.1:8080",
+			},
+			expectIP: "203.0.113.1",
+		},
+		{
+			name: "request is from untrusted external IP attempting to spoof private network in X-Real-Ip, extract IP from remote addr",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"10.240.0.1"},
+				},
+				RemoteAddr: "203.0.113.1:8080",
+			},
+			expectIP: "203.0.113.1",
+		},
+		{
+			name: "request is from trusted proxy forwarding legitimate public IP in X-Real-Ip, extract IP from X-Real-Ip header",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"203.0.113.199"},
+				},
+				RemoteAddr: "127.0.0.1:8080",
+			},
+			expectIP: "203.0.113.199",
+		},
+		{
+			name: "request is from trusted private network proxy forwarding legitimate public IP in X-Real-Ip, extract IP from X-Real-Ip header",
+			whenRequest: http.Request{
+				Header: http.Header{
+					HeaderXRealIP: []string{"198.51.100.22"},
+				},
+				RemoteAddr: "10.0.0.1:8080",
+			},
+			expectIP: "198.51.100.22",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -783,6 +824,127 @@ func TestLegacyIPExtractor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ip := LegacyIPExtractor()(tc.whenReq)
 			assert.Equal(t, tc.expect, ip)
+		})
+	}
+}
+
+func TestProxyIPWithZonedPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract func(...TrustOption) IPExtractor
+		header  string
+	}{{"xff", ExtractIPFromXFFHeader, HeaderXForwardedFor}, {"real-ip", ExtractIPFromRealIPHeader, HeaderXRealIP}} {
+		for _, trusted := range []bool{true, false} {
+			name := tc.name + "/untrusted"
+			if trusted {
+				name = tc.name + "/trusted"
+			}
+			t.Run(name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.RemoteAddr = "[fe80::1%eth0]:8080"
+				req.Header.Set(tc.header, "203.0.113.5")
+				want := "fe80::1"
+				if trusted {
+					want = "203.0.113.5"
+				}
+				assert.Equal(t, want, tc.extract(TrustLinkLocal(trusted))(req))
+			})
+		}
+		t.Run(tc.name+"/forwarded zone rejected", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "[fe80::1%eth0]:8080"
+			req.Header.Set(tc.header, "fe80::2%eth0")
+			assert.Equal(t, "fe80::1", tc.extract()(req))
+		})
+		t.Run(tc.name+"/no header", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "[fe80::1%eth0]:8080"
+			assert.Equal(t, "fe80::1", tc.extract()(req))
+		})
+	}
+}
+
+func TestExtractIPZonedPeerWithoutPort(t *testing.T) {
+	for _, remote := range []string{"fe80::1%eth0", "[fe80::1%eth0]:8080"} {
+		t.Run(remote, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = remote
+			assert.Equal(t, "fe80::1", ExtractIPDirect()(req))
+			req.Header.Set(HeaderXForwardedFor, "203.0.113.5, 10.0.0.1")
+			req.Header.Set(HeaderXRealIP, "203.0.113.5")
+			assert.Equal(t, "203.0.113.5", ExtractIPFromXFFHeader()(req))
+			assert.Equal(t, "203.0.113.5", ExtractIPFromRealIPHeader()(req))
+			assert.Equal(t, "fe80::1", ExtractIPFromXFFHeader(TrustLinkLocal(false))(req))
+			assert.Equal(t, "fe80::1", ExtractIPFromRealIPHeader(TrustLinkLocal(false))(req))
+		})
+	}
+}
+
+func TestProxyIPWithUnixSocketPeer(t *testing.T) {
+	remoteAddrs := []struct {
+		name string
+		addr string
+	}{
+		{name: "Linux unnamed socket", addr: "@"},
+		{name: "Linux abstract socket", addr: "@client"},
+		{name: "bound socket path", addr: "/tmp/proxy.sock"},
+		{name: "empty remote address", addr: ""},
+	}
+	extractors := []struct {
+		name    string
+		extract func(...TrustOption) IPExtractor
+		header  string
+		value   string
+	}{
+		{
+			name:    "xff",
+			extract: ExtractIPFromXFFHeader,
+			header:  HeaderXForwardedFor,
+			value:   "203.0.113.5, 10.0.0.1",
+		},
+		{
+			name:    "real-ip",
+			extract: ExtractIPFromRealIPHeader,
+			header:  HeaderXRealIP,
+			value:   "203.0.113.5",
+		},
+	}
+
+	for _, tc := range extractors {
+		for _, remote := range remoteAddrs {
+			t.Run(tc.name+"/"+remote.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.RemoteAddr = remote.addr
+				req.Header.Set(tc.header, tc.value)
+				assert.Equal(t, "203.0.113.5", tc.extract()(req))
+			})
+		}
+		t.Run(tc.name+"/loopback disabled", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			req.Header.Set(tc.header, tc.value)
+			assert.Equal(t, "", tc.extract(TrustLoopback(false))(req))
+		})
+		t.Run(tc.name+"/all forwarded hops trusted", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			if tc.header == HeaderXForwardedFor {
+				req.Header.Set(tc.header, "10.0.0.1, 10.0.0.2")
+			} else {
+				req.Header.Set(tc.header, "10.0.0.1")
+			}
+			assert.Equal(t, "10.0.0.1", tc.extract()(req))
+		})
+		t.Run(tc.name+"/invalid header", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			req.Header.Set(tc.header, "not-an-ip")
+			assert.Equal(t, "", tc.extract()(req))
+		})
+		t.Run(tc.name+"/no header", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "@"
+			assert.Equal(t, "", tc.extract()(req))
 		})
 	}
 }
