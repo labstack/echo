@@ -4,12 +4,14 @@
 package middleware
 
 import (
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 
@@ -884,4 +886,76 @@ func TestHasDotOrEmptySegment(t *testing.T) {
 			assert.Equal(t, tc.expect, hasDotOrEmptySegment(tc.path))
 		})
 	}
+}
+
+func TestStatic_IgnorableOpenFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "robots.txt"), []byte("x"), 0o644))
+
+	e := echo.New()
+	e.Filesystem = os.DirFS(dir)
+	e.Use(Static("."))
+	e.GET("/:token", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "route ran")
+	})
+	e.GET("/robots.txt/:sub", func(c *echo.Context) error {
+		return c.String(http.StatusOK, "sub route ran")
+	})
+
+	longSeg := "/" + strings.Repeat("a", 300)
+	testCases := []struct {
+		name     string
+		path     string
+		wantCode int
+		wantBody string
+	}{
+		{
+			name:     "segment longer than 255 bytes falls through to router",
+			path:     longSeg,
+			wantCode: http.StatusOK,
+			wantBody: "route ran",
+		},
+		{
+			name:     "path beneath existing regular file falls through to matching route",
+			path:     "/robots.txt/x",
+			wantCode: http.StatusOK,
+			wantBody: "sub route ran",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.wantCode, rec.Code)
+			if tc.wantBody != "" {
+				assert.Equal(t, tc.wantBody, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("unmatched paths return 404 instead of 500", func(t *testing.T) {
+		e404 := echo.New()
+		e404.Filesystem = os.DirFS(dir)
+		e404.Use(Static("."))
+
+		for _, p := range []string{longSeg, "/robots.txt/x"} {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			rec := httptest.NewRecorder()
+			e404.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusNotFound, rec.Code, "path=%s", p)
+		}
+	})
+}
+
+func TestIsIgnorableOpenFileError(t *testing.T) {
+	assert.True(t, isIgnorableOpenFileError(fs.ErrNotExist))
+	assert.True(t, isIgnorableOpenFileError(&fs.PathError{Op: "open", Path: "a", Err: syscall.ENAMETOOLONG}))
+	assert.True(t, isIgnorableOpenFileError(&fs.PathError{Op: "open", Path: "robots.txt/x", Err: syscall.ENOTDIR}))
+	assert.True(t, isIgnorableOpenFileError(&fs.PathError{Op: "open", Path: "a", Err: errors.New("invalid argument")}))
+	assert.False(t, isIgnorableOpenFileError(fs.ErrPermission))
+	assert.False(t, isIgnorableOpenFileError(&fs.PathError{Op: "open", Path: "a", Err: syscall.EACCES}))
 }
