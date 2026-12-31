@@ -330,6 +330,31 @@ func TestCSRFWithConfig(t *testing.T) {
 			expectTokenInContext: "_echo_csrf_using_sec_fetch_site_",
 		},
 		{
+			name: "ok, unsafe method + SecFetchSite=cross-site + trusted origin passes",
+			givenConfig: &CSRFConfig{
+				TrustedOrigins: []string{"https://trusted.example.com"},
+			},
+			whenHeaders: map[string]string{
+				echo.HeaderSecFetchSite: "cross-site",
+				echo.HeaderOrigin:       "https://trusted.example.com",
+			},
+			whenMethod:           http.MethodPost,
+			expectTokenInContext: "_echo_csrf_using_sec_fetch_site_",
+		},
+		{
+			name: "ok, unsafe method + SecFetchSite=cross-site + custom func allows",
+			givenConfig: &CSRFConfig{
+				AllowSecFetchSiteFunc: func(c *echo.Context) (bool, error) {
+					return true, nil
+				},
+			},
+			whenHeaders: map[string]string{
+				echo.HeaderSecFetchSite: "cross-site",
+			},
+			whenMethod:           http.MethodPost,
+			expectTokenInContext: "_echo_csrf_using_sec_fetch_site_",
+		},
+		{
 			name: "nok, unsafe method + SecFetchSite=same-cross blocked",
 			whenHeaders: map[string]string{
 				echo.HeaderSecFetchSite: "same-cross",
