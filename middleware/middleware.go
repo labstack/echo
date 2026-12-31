@@ -155,19 +155,42 @@ func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) erro
 		}
 	}
 
+	rawPath, rawQuery, _ := strings.Cut(rawURI, "?")
 	for _, rule := range rewriteRules {
-		if replacer := captureTokens(rule.re, rawURI); replacer != nil {
-			if routed {
-				return setRewriteTargetLiterally(req, replacer.Replace(rule.to))
+		// A plain rule is anchored at its end, so with the query in the input it would match the end of the query
+		// instead of the path. Match the path alone and add the query to the target. A trailing asterisk captures the
+		// query, and regex rules and rules with a "?" can handle it themselves, so these get the path with the query.
+		pathOnly := !rule.isRegex && !strings.HasSuffix(rule.pattern, "*") && !strings.Contains(rule.pattern, "?")
+		input := rawURI
+		if pathOnly {
+			input = rawPath
+		}
+		replacer := captureTokens(rule.re, input)
+		if replacer == nil {
+			continue
+		}
+
+		target := replacer.Replace(rule.to)
+		if routed {
+			if err := setRewriteTargetLiterally(req, target); err != nil {
+				return err
 			}
-			url, err := req.URL.Parse(replacer.Replace(rule.to))
+		} else {
+			url, err := req.URL.Parse(target)
 			if err != nil {
 				return err
 			}
 			req.URL = url
-
-			return nil // rewrite only once
 		}
+		// Parse keeps the query of req.URL for an empty or fragment-only target, so it must not be added again.
+		keepsQuery := target == "" || target[0] == '#'
+		if pathOnly && rawQuery != "" && !keepsQuery {
+			if req.URL.RawQuery != "" {
+				req.URL.RawQuery += "&"
+			}
+			req.URL.RawQuery += rawQuery
+		}
+		return nil // rewrite only once
 	}
 	return nil
 }

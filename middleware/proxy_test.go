@@ -301,6 +301,11 @@ func TestProxyRewrite(t *testing.T) {
 			expectProxiedURI: "/users?limit=10",
 			expectStatus:     http.StatusOK,
 		},
+		{ // a query does not stop a rule without a trailing wildcard from matching
+			whenPath:         "/old?limit=10",
+			expectProxiedURI: "/new?limit=10",
+			expectStatus:     http.StatusOK,
+		},
 	}
 
 	for _, tc := range testCases {
