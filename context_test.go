@@ -1319,6 +1319,25 @@ func TestContextFormQueryMethod(t *testing.T) {
 		}
 	})
 
+	t.Run("FormValues keeps changes made after ParseForm", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.NoError(t, c.Request().ParseForm())
+		c.Request().Form.Set("page", "3")
+		values, err := c.FormValues()
+		assert.NoError(t, err)
+		assert.Equal(t, url.Values{"q": {"foo", "url"}, "limit": {"10"}, "page": {"3"}}, values)
+	})
+
+	t.Run("MultipartForm on urlencoded body after ParseForm", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.NoError(t, c.Request().ParseForm())
+		_, err := c.MultipartForm()
+		assert.ErrorIs(t, err, http.ErrNotMultipart)
+		values, err := c.FormValues()
+		assert.NoError(t, err)
+		assert.Equal(t, "10", values.Get("limit"))
+	})
+
 	t.Run("FormValues after ParseForm without a body", func(t *testing.T) {
 		c := newContext("")
 		assert.NoError(t, c.Request().ParseForm())
@@ -1376,6 +1395,13 @@ func TestContextFormQueryMethod(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, "test.txt", f.Filename)
 		assert.NotNil(t, c.Request().MultipartForm)
+
+		c = newContext(buf.String())
+		c.Request().Header.Set(HeaderContentType, mw.FormDataContentType())
+		assert.NoError(t, c.Request().ParseForm())
+		values, err := c.FormValues()
+		assert.NoError(t, err)
+		assert.Equal(t, url.Values{"q": {"url"}, "page": {"2"}, "limit": {"10"}}, values)
 	})
 }
 

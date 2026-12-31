@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -476,13 +477,16 @@ func (c *Context) parseForm(parse func(r *http.Request) error) error {
 	r := *c.request
 	r.Method = http.MethodPost
 	// An earlier ParseForm call, for example in a middleware, has set the forms without reading the body.
-	if len(r.PostForm) == 0 && r.MultipartForm == nil {
+	parsedEarlier := r.Form != nil && len(r.PostForm) == 0 && r.MultipartForm == nil
+	if parsedEarlier {
 		r.PostForm = nil
-		r.Form = nil
 	}
 	err := parse(&r)
-	if len(r.PostForm) == 0 && r.MultipartForm == nil && c.request.Form != nil {
-		r.Form = c.request.Form // nothing read, keep changes made to the parsed form
+	if parsedEarlier && r.MultipartForm == nil {
+		// ParseForm leaves an existing Form as it is, so add the body values in front, like it does for a new one.
+		for k, v := range r.PostForm {
+			r.Form[k] = append(slices.Clone(v), r.Form[k]...)
+		}
 	}
 	c.request.Form, c.request.PostForm, c.request.MultipartForm = r.Form, r.PostForm, r.MultipartForm
 	return err
