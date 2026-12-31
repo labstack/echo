@@ -652,14 +652,14 @@ func TestExtractIPFromRealIPHeader(t *testing.T) {
 			expectIP: "2001:db8::1",
 		},
 		{
-			name: "request is from trusted proxy forwarding IPv4 with non-numeric port in X-Real-Ip, extracts IP without port",
+			name: "request is from trusted proxy forwarding IPv4 with non-numeric port in X-Real-Ip falls back to direct IP",
 			whenRequest: http.Request{
 				Header: http.Header{
 					HeaderXRealIP: []string{"203.0.113.5:notaport"},
 				},
 				RemoteAddr: "127.0.0.1:8080",
 			},
-			expectIP: "203.0.113.5",
+			expectIP: "127.0.0.1",
 		},
 		{
 			name: "request is from trusted proxy forwarding bracketed bare IPv6 in X-Real-Ip",
@@ -847,14 +847,14 @@ func TestExtractIPFromXFFHeader(t *testing.T) {
 			expectIP: "2001:db8::1",
 		},
 		{
-			name: "XFF value with IPv4 and non-numeric port extracts IP without port",
+			name: "XFF value with IPv4 and non-numeric port falls back to direct IP",
 			whenRequest: http.Request{
 				Header: http.Header{
 					HeaderXForwardedFor: []string{"203.0.113.5:notaport"},
 				},
 				RemoteAddr: "127.0.0.1:8080",
 			},
-			expectIP: "203.0.113.5",
+			expectIP: "127.0.0.1",
 		},
 		{
 			name: "XFF value with bracketed bare IPv6 extracts IP",
