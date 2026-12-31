@@ -1308,6 +1308,26 @@ func TestContextFormQueryMethod(t *testing.T) {
 		assert.Equal(t, QUERY, c.Request().Method)
 	})
 
+	t.Run("FormValues after ParseForm", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.NoError(t, c.Request().ParseForm())
+		for range 2 { // the second call must not read the body again
+			values, err := c.FormValues()
+			assert.NoError(t, err)
+			assert.Equal(t, url.Values{"q": {"foo", "url"}, "limit": {"10"}, "page": {"2"}}, values)
+			assert.Equal(t, url.Values{"q": {"foo"}, "limit": {"10"}}, c.Request().PostForm)
+		}
+	})
+
+	t.Run("FormValues after ParseForm without a body", func(t *testing.T) {
+		c := newContext("")
+		assert.NoError(t, c.Request().ParseForm())
+		c.Request().Form.Set("page", "3")
+		values, err := c.FormValues()
+		assert.NoError(t, err)
+		assert.Equal(t, url.Values{"q": {"url"}, "page": {"3"}}, values)
+	})
+
 	t.Run("FormValue", func(t *testing.T) {
 		c := newContext("q=foo&limit=10")
 		assert.Equal(t, "foo", c.FormValue("q"))
