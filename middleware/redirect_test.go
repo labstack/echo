@@ -278,10 +278,29 @@ func TestNonWWWRedirectWithConfig(t *testing.T) {
 }
 
 func TestRedirectWithConfigRejectsInvalidCode(t *testing.T) {
-	for _, code := range []int{http.StatusOK, http.StatusMultipleChoices - 1, http.StatusPermanentRedirect + 1} {
+	for _, code := range []int{
+		http.StatusOK, http.StatusMultipleChoices - 1,
+		http.StatusNotModified, http.StatusUseProxy, 306,
+		http.StatusPermanentRedirect + 1,
+	} {
 		t.Run(strconv.Itoa(code), func(t *testing.T) {
 			_, err := (RedirectConfig{Code: code, redirect: redirectHTTPS}).ToMiddleware()
 			assert.EqualError(t, err, "invalid redirect code for redirect middleware")
+		})
+	}
+}
+
+func TestRedirectWithConfigValidCodes(t *testing.T) {
+	for _, code := range []int{
+		http.StatusMultipleChoices, http.StatusMovedPermanently, http.StatusFound,
+		http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
+	} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			res := redirectTest(func() echo.MiddlewareFunc {
+				return HTTPSRedirectWithConfig(RedirectConfig{Code: code})
+			}, "labstack.com", nil)
+			assert.Equal(t, code, res.Code)
+			assert.Equal(t, "https://labstack.com/", res.Header().Get(echo.HeaderLocation))
 		})
 	}
 }
