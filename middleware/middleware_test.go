@@ -111,6 +111,8 @@ func TestRewriteURL_DotSegmentBackslash(t *testing.T) {
 		{whenURL: "/api/../admin", expectErr: true},       // slash traversal still rejected
 		{whenURL: "/api/dir\\file.txt", expectErr: false},  // legitimate backslash in segment
 		{whenURL: "/api/users", expectErr: false},          // normal request still works
+		{whenURL: "/api/a//b", expectErr: false},           // consecutive slashes: empty segment is accepted
+		{whenURL: "/api/a///b", expectErr: false},          // multiple consecutive slashes accepted
 	}
 	for _, tc := range testCases {
 		t.Run(tc.whenURL, func(t *testing.T) {

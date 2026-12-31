@@ -177,7 +177,7 @@ func setRewriteTargetLiterally(req *http.Request, target string) error {
 	target, _, _ = strings.Cut(target, "#") // a fragment is never sent, as with req.URL.Parse
 	rawPath, rawQuery, _ := strings.Cut(target, "?")
 	decoded, err := url.PathUnescape(rawPath)
-	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") || hasDotOrEmptySegment(decoded) {
+	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") || hasDotSegment(decoded) {
 		return echo.ErrBadRequest
 	}
 	u := *req.URL
@@ -192,6 +192,28 @@ func setRewriteTargetLiterally(req *http.Request, target string) error {
 	u.RawFragment = ""
 	req.URL = &u
 	return nil
+}
+
+// hasDotSegment reports whether decoded URL path p has a "." or ".." segment,
+// including backslash-separated variants (e.g. `..\x`). Empty segments are
+// intentionally not rejected here, unlike hasDotOrEmptySegment, so paths such
+// as /api/a//b remain accepted.
+func hasDotSegment(p string) bool {
+	for segment := range strings.SplitSeq(p, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+		// A backslash is a literal character in fs.FS names, but a filesystem that wrongly treats it as a separator
+		// (for example one built on filepath.Join on Windows) would resolve `..\` outside its root.
+		if strings.Contains(segment, `\`) {
+			for part := range strings.SplitSeq(segment, `\`) {
+				if part == "." || part == ".." {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // isRouted reports whether the router has already chosen a route for c. A router miss sets the not-found route.

@@ -1385,7 +1385,7 @@ func TestProxy_DotSegmentsAfterRouting(t *testing.T) {
 				"/api/./admin/users":        http.StatusBadRequest,
 				"/api/x/%2e%2e/admin/users": http.StatusBadRequest,
 				"/api/users?q=1":            http.StatusOK,
-				"/api/a//b":                 http.StatusBadRequest, // empty segment is rejected
+				"/api/a//b":                 http.StatusOK, // empty segment is accepted (not a traversal)
 				"/api/file..txt":            http.StatusOK,
 				// backslash-based traversal (Windows-style separator) is rejected
 				"/api/..\\admin":                http.StatusBadRequest,
