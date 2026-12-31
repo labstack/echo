@@ -6,6 +6,7 @@ package echo
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -234,13 +235,17 @@ func stripIPv6Zone(host string) string {
 // still validate them.
 func stripPort(hostPort string) string {
 	hostPort = strings.TrimSpace(hostPort)
-	host, _, err := net.SplitHostPort(hostPort)
+	host, port, err := net.SplitHostPort(hostPort)
 	if err != nil {
 		// no port present; strip any surrounding brackets for bare IPv6
 		if strings.HasPrefix(hostPort, "[") &&
 			strings.HasSuffix(hostPort, "]") {
 			return hostPort[1 : len(hostPort)-1]
 		}
+		return hostPort
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
 		return hostPort
 	}
 	return host
