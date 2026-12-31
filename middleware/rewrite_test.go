@@ -408,6 +408,26 @@ func TestRewriteRulesKeepQueryString(t *testing.T) {
 	}
 }
 
+// A target without a path keeps the path and the query of the request, and the query must not be added twice.
+func TestRewriteTargetWithoutPathKeepsQueryOnce(t *testing.T) {
+	for _, target := range []string{"", "#frag"} {
+		e := echo.New()
+		e.Pre(Rewrite(map[string]string{"/old": target}))
+		var path, query string
+		e.GET("/*", func(c *echo.Context) error {
+			path, query = c.Request().URL.Path, c.Request().URL.RawQuery
+			return c.NoContent(http.StatusOK)
+		})
+
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/old?tag=a&tag=b", nil))
+
+		assert.Equal(t, http.StatusOK, rec.Code, target)
+		assert.Equal(t, "/old", path, target)
+		assert.Equal(t, "tag=a&tag=b", query, target)
+	}
+}
+
 // TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
 // request, the most specific rule always wins, on every request. Before the rules were evaluated
 // in a fixed order, ranging over the rules map made identical requests rewrite to different paths

@@ -176,7 +176,11 @@ func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) erro
 				return err
 			}
 		} else {
-			url, err := req.URL.Parse(target)
+			base := *req.URL
+			if pathOnly {
+				base.RawQuery = "" // an empty or fragment-only target inherits the query, which is added below
+			}
+			url, err := base.Parse(target)
 			if err != nil {
 				return err
 			}
