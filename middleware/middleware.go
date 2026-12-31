@@ -176,17 +176,15 @@ func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) erro
 				return err
 			}
 		} else {
-			base := *req.URL
-			if pathOnly {
-				base.RawQuery = "" // an empty or fragment-only target inherits the query, which is added below
-			}
-			url, err := base.Parse(target)
+			url, err := req.URL.Parse(target)
 			if err != nil {
 				return err
 			}
 			req.URL = url
 		}
-		if pathOnly && rawQuery != "" {
+		// Parse keeps the query of req.URL for an empty or fragment-only target, so it must not be added again.
+		keepsQuery := target == "" || target[0] == '#'
+		if pathOnly && rawQuery != "" && !keepsQuery {
 			if req.URL.RawQuery != "" {
 				req.URL.RawQuery += "&"
 			}

@@ -412,6 +412,12 @@ func TestRewriteRulesKeepQueryString(t *testing.T) {
 func TestRewriteTargetWithoutPathKeepsQueryOnce(t *testing.T) {
 	for _, target := range []string{"", "#frag"} {
 		e := echo.New()
+		e.Pre(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c *echo.Context) error {
+				c.Request().URL.RawQuery += "&added=1" // a change made by an earlier middleware is kept too
+				return next(c)
+			}
+		})
 		e.Pre(Rewrite(map[string]string{"/old": target}))
 		var path, query string
 		e.GET("/*", func(c *echo.Context) error {
@@ -424,7 +430,7 @@ func TestRewriteTargetWithoutPathKeepsQueryOnce(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rec.Code, target)
 		assert.Equal(t, "/old", path, target)
-		assert.Equal(t, "tag=a&tag=b", query, target)
+		assert.Equal(t, "tag=a&tag=b&added=1", query, target)
 	}
 }
 
