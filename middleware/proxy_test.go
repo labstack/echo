@@ -1385,8 +1385,14 @@ func TestProxy_DotSegmentsAfterRouting(t *testing.T) {
 				"/api/./admin/users":        http.StatusBadRequest,
 				"/api/x/%2e%2e/admin/users": http.StatusBadRequest,
 				"/api/users?q=1":            http.StatusOK,
-				"/api/a//b":                 http.StatusOK,
+				"/api/a//b":                 http.StatusOK, // empty segment is accepted (not a traversal)
 				"/api/file..txt":            http.StatusOK,
+				// backslash-based traversal (Windows-style separator) is rejected
+				"/api/..\\admin":                http.StatusBadRequest,
+				"/api/foo\\..\\..\\admin":       http.StatusBadRequest,
+				"/api/x/%5c..%5cadmin":          http.StatusBadRequest, // encoded backslash, decoded before check
+				// legitimate backslash inside a single segment is allowed
+				"/api/dir\\file.txt":            http.StatusOK,
 			} {
 				rec := serve(e, target)
 				assert.Equal(t, want, rec.Code, target)
