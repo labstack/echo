@@ -91,7 +91,7 @@ func createExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 	sources := strings.SplitSeq(lookups, ",")
 	var extractors = make([]ValuesExtractor, 0)
 	for source := range sources {
-		parts := strings.Split(source, ":")
+		parts := strings.SplitN(source, ":", 3)
 		if len(parts) < 2 {
 			return nil, fmt.Errorf("extractor source for lookup could not be split into needed parts: %v", source)
 		}

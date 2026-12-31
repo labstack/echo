@@ -41,6 +41,39 @@ func TestCreateExtractors(t *testing.T) {
 			expectSource: ExtractorSourceHeader,
 		},
 		{
+			name: "ok, header with colon in cut-prefix",
+			givenRequest: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set(echo.HeaderAuthorization, "ApiKey: secret-token")
+				return req
+			},
+			whenLookups:  "header:Authorization:ApiKey: ",
+			expectValues: []string{"secret-token"},
+			expectSource: ExtractorSourceHeader,
+		},
+		{
+			name: "ok, header with multiple colons in cut-prefix",
+			givenRequest: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set(echo.HeaderAuthorization, "hmac:sha256:secret-token")
+				return req
+			},
+			whenLookups:  "header:Authorization:hmac:sha256:",
+			expectValues: []string{"secret-token"},
+			expectSource: ExtractorSourceHeader,
+		},
+		{
+			name: "nok, header missing colon part of cut-prefix",
+			givenRequest: func() *http.Request {
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set(echo.HeaderAuthorization, "ApiKey secret-token")
+				return req
+			},
+			whenLookups:  "header:Authorization:ApiKey: ",
+			expectSource: ExtractorSourceHeader,
+			expectError:  errHeaderExtractorValueInvalid.Error(),
+		},
+		{
 			name: "ok, form",
 			givenRequest: func() *http.Request {
 				f := make(url.Values)
