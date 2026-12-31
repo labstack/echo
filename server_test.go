@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -240,6 +241,8 @@ func TestStartConfig_Start_createListenerError(t *testing.T) {
 }
 
 func TestStartConfig_StartTLS(t *testing.T) {
+	certDir, err := filepath.Abs("_fixture/certs")
+	require.NoError(t, err)
 	var testCases = []struct {
 		name        string
 		addr        string
@@ -250,6 +253,12 @@ func TestStartConfig_StartTLS(t *testing.T) {
 		{
 			name: "ok",
 			addr: ":0",
+		},
+		{
+			name:     "ok, absolute certificate and key paths",
+			addr:     ":0",
+			certFile: filepath.Join(certDir, "cert.pem"),
+			keyFile:  filepath.Join(certDir, "key.pem"),
 		},
 		{
 			name:        "nok, invalid certFile",
@@ -318,6 +327,13 @@ func TestStartConfig_StartTLS(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFilepathOrContent_CustomFilesystem(t *testing.T) {
+	path, err := filepath.Abs("_fixture/certs/cert.pem")
+	require.NoError(t, err)
+	_, err = filepathOrContent(path, os.DirFS("."))
+	require.Error(t, err)
 }
 
 func TestFilepathOrContent(t *testing.T) {

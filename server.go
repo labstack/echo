@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -32,7 +33,8 @@ type StartConfig struct {
 	// HidePort instructs Start* method not to print port when starting the Server.
 	HidePort bool
 
-	// CertFilesystem is filesystem is used to read `certFile` and `keyFile` when StartTLS method is called.
+	// CertFilesystem is used to read certificate and key files for StartTLS.
+	// If nil, StartTLS also accepts absolute paths on the local filesystem.
 	CertFilesystem fs.FS
 
 	// TLSConfig is used to configure TLS when StartConfig creates the listener.
@@ -75,15 +77,11 @@ func (sc StartConfig) Start(ctx stdContext.Context, h http.Handler) error {
 // If `Listener` is set, StartTLS does not wrap or reconfigure it and does not mutate `TLSConfig`;
 // a caller-supplied TLS listener must already carry its own certificates.
 func (sc StartConfig) StartTLS(ctx stdContext.Context, h http.Handler, certFile, keyFile any) error {
-	certFs := sc.CertFilesystem
-	if certFs == nil {
-		certFs = os.DirFS(".")
-	}
-	cert, err := filepathOrContent(certFile, certFs)
+	cert, err := filepathOrContent(certFile, sc.CertFilesystem)
 	if err != nil {
 		return err
 	}
-	key, err := filepathOrContent(keyFile, certFs)
+	key, err := filepathOrContent(keyFile, sc.CertFilesystem)
 	if err != nil {
 		return err
 	}
@@ -180,6 +178,12 @@ func (sc StartConfig) start(ctx stdContext.Context, h http.Handler) error {
 func filepathOrContent(fileOrContent any, certFilesystem fs.FS) (content []byte, err error) {
 	switch v := fileOrContent.(type) {
 	case string:
+		if certFilesystem == nil {
+			if filepath.IsAbs(v) {
+				return os.ReadFile(v)
+			}
+			certFilesystem = os.DirFS(".")
+		}
 		return fs.ReadFile(certFilesystem, v)
 	case []byte:
 		return v, nil
