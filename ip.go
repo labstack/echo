@@ -6,6 +6,7 @@ package echo
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -227,6 +228,29 @@ func stripIPv6Zone(host string) string {
 	return host
 }
 
+// stripPort returns the host portion of a "host:port" or "[host]:port" value.
+// net.SplitHostPort natively handles bracketed IPv6, so brackets are only
+// stripped as a fallback when no port is present (bare IPv6 like "[::1]").
+// Values that cannot be split are returned unchanged so that net.ParseIP can
+// still validate them.
+func stripPort(hostPort string) string {
+	hostPort = strings.TrimSpace(hostPort)
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		// no port present; strip any surrounding brackets for bare IPv6
+		if strings.HasPrefix(hostPort, "[") &&
+			strings.HasSuffix(hostPort, "]") {
+			return hostPort[1 : len(hostPort)-1]
+		}
+		return hostPort
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return hostPort
+	}
+	return host
+}
+
 // ExtractIPFromRealIPHeader extracts IP address using `x-real-ip` header.
 // Use this if you put proxy which uses this header.
 // Unix socket peers are trusted according to TrustLoopback (default: true).
@@ -240,8 +264,7 @@ func ExtractIPFromRealIPHeader(options ...TrustOption) IPExtractor {
 
 		realIP := req.Header.Get(HeaderXRealIP)
 		if realIP != "" {
-			realIP = strings.TrimPrefix(realIP, "[")
-			realIP = strings.TrimSuffix(realIP, "]")
+			realIP = stripPort(realIP)
 			if ip := net.ParseIP(realIP); ip != nil {
 				return realIP
 			}
@@ -271,9 +294,7 @@ func ExtractIPFromXFFHeader(options ...TrustOption) IPExtractor {
 			ips = append(ips, directIP)
 		}
 		for i := len(ips) - 1; i >= 0; i-- {
-			ips[i] = strings.TrimSpace(ips[i])
-			ips[i] = strings.TrimPrefix(ips[i], "[")
-			ips[i] = strings.TrimSuffix(ips[i], "]")
+			ips[i] = stripPort(ips[i])
 			ip := net.ParseIP(ips[i])
 			if ip == nil {
 				// Unable to parse IP; cannot trust entire records
