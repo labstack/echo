@@ -14,13 +14,11 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// CSRFUsingSecFetchSite is a context key for CSRF middleware what is set when the client browser is using Sec-Fetch-Site
-// header and the request is deemed safe.
-// It is a dummy token value that can be used to render CSRF token for form by handlers.
+// CSRFUsingSecFetchSite is a dummy token value that CSRF middleware stores in the context under CSRFConfig.ContextKey
+// when the request is allowed by the Sec-Fetch-Site header check. Handlers can use it to render CSRF token for form.
 //
 // We know that the client is using a browser that supports Sec-Fetch-Site header, so when the form is submitted in
-// the future with this dummy token value it is OK. Although the request is safe, the template rendered by the
-// handler may need this value to render CSRF token for form.
+// the future from the same origin the header is checked instead of this value.
 const CSRFUsingSecFetchSite = "_echo_csrf_using_sec_fetch_site_"
 
 // CSRFConfig defines the config for CSRF middleware.
@@ -184,6 +182,9 @@ func (config CSRFConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 				return err
 			}
 			if allow {
+				// This helps handlers that support older token-based CSRF protection. The template rendered by the handler may
+				// need a value to render CSRF token for form, even if the token is not used for this request.
+				c.Set(config.ContextKey, CSRFUsingSecFetchSite)
 				return next(c)
 			}
 
@@ -302,11 +303,6 @@ func (config CSRFConfig) checkSecFetchSiteRequest(c *echo.Context) (bool, error)
 	}
 
 	if isSafe {
-		// This helps handlers that support older token-based CSRF protection.
-		// We know that the client is using a browser that supports Sec-Fetch-Site header, so when the form is submitted in
-		// the future with this dummy token value it is OK. Although the request is safe, the template rendered by the
-		// handler may need this value to render CSRF token for form.
-		c.Set(config.ContextKey, CSRFUsingSecFetchSite)
 		return true, nil
 	}
 	// we are here when request is state-changing and `cross-site` or `same-site`
