@@ -1333,9 +1333,31 @@ func TestContextFormQueryMethod(t *testing.T) {
 		assert.NoError(t, c.Request().ParseForm())
 		_, err := c.MultipartForm()
 		assert.ErrorIs(t, err, http.ErrNotMultipart)
-		values, err := c.FormValues()
-		assert.NoError(t, err)
-		assert.Equal(t, "10", values.Get("limit"))
+		assert.Equal(t, "10", c.Request().Form.Get("limit"))
+		assert.Equal(t, "10", c.FormValue("limit"))
+	})
+
+	t.Run("FormValue after ParseForm", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.NoError(t, c.Request().ParseForm())
+		assert.Equal(t, "10", c.FormValue("limit"))
+		assert.Equal(t, "foo", c.FormValue("q"))
+		assert.Equal(t, []string{"foo", "url"}, c.Request().Form["q"])
+	})
+
+	t.Run("FormFieldBinder after ParseForm", func(t *testing.T) {
+		c := newContext("q=foo&limit=10")
+		assert.NoError(t, c.Request().ParseForm())
+		limit := 0
+		assert.NoError(t, FormFieldBinder(c).MustInt("limit", &limit).BindError())
+		assert.Equal(t, 10, limit)
+	})
+
+	t.Run("invalid body after ParseForm", func(t *testing.T) {
+		c := newContext("q=%zz")
+		assert.NoError(t, c.Request().ParseForm())
+		_, err := c.FormValues()
+		assert.Error(t, err)
 	})
 
 	t.Run("FormValues after ParseForm without a body", func(t *testing.T) {
