@@ -175,7 +175,7 @@ func rewriteURL(rewriteRules []rewriteRule, req *http.Request, routed bool) erro
 // setRewriteTargetLiterally sets the path and query of req.URL to target without resolving it.
 func setRewriteTargetLiterally(req *http.Request, target string) error {
 	target, _, _ = strings.Cut(target, "#") // a fragment is never sent, as with req.URL.Parse
-	rawPath, rawQuery, _ := strings.Cut(target, "?")
+	rawPath, rawQuery, hasQuery := strings.Cut(target, "?")
 	decoded, err := url.PathUnescape(rawPath)
 	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") || hasDotSegment(decoded) {
 		return echo.ErrBadRequest
@@ -187,7 +187,7 @@ func setRewriteTargetLiterally(req *http.Request, target string) error {
 		u.RawPath = rawPath // EscapedPath uses RawPath only when it is a valid encoding of Path
 	}
 	u.RawQuery = rawQuery
-	u.ForceQuery = false
+	u.ForceQuery = hasQuery && rawQuery == ""
 	u.Fragment = ""
 	u.RawFragment = ""
 	req.URL = &u

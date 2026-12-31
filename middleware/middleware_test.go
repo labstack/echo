@@ -134,3 +134,13 @@ type testResponseWriterUnwrapperHijack struct {
 func (w *testResponseWriterUnwrapperHijack) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, errors.New("can hijack")
 }
+
+func TestSetRewriteTargetLiterallyForceQuery(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/old", nil)
+	err := setRewriteTargetLiterally(req, "/items?")
+	assert.NoError(t, err)
+	assert.Equal(t, "/items", req.URL.Path)
+	assert.Equal(t, "", req.URL.RawQuery)
+	assert.True(t, req.URL.ForceQuery)
+	assert.Equal(t, "/items?", req.URL.RequestURI())
+}
