@@ -69,6 +69,8 @@ type ProxyConfig struct {
 	// every regex rule; otherwise the rule with the longest pattern wins, counting a plain
 	// rule's length without '*' and a regex rule's full source. Remaining ties are broken
 	// deterministically, so the outcome does not depend on map iteration order.
+	// An asterisk at the end of a rule also captures the query string. Other rules without a "?" match the
+	// path only, and the query string is added to the target.
 	// Examples:
 	// "/old":              "/new",
 	// "/api/*":            "/$1",

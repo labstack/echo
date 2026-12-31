@@ -353,6 +353,61 @@ func TestEchoRewriteReplacementEscaping(t *testing.T) {
 	}
 }
 
+// A query string must not stop a rule for the path from matching, make it match by accident, or get lost.
+func TestRewriteRulesKeepQueryString(t *testing.T) {
+	rules := map[string]string{
+		"/old":            "/new",
+		"/target-query":   "/new?a=1",
+		"/files/*/raw":    "/raw/$1",
+		"/drop-query*":    "/dropped",
+		"/search?q=old":   "/search?q=new",
+		"/api/*":          "/$1",
+		"/api/v1/version": "/version",
+	}
+	testCases := []struct {
+		name        string
+		requestPath string
+		expect      string
+	}{
+		{"exact rule without query", "/old", "/new"},
+		{"exact rule", "/old?page=2", "/new?page=2"},
+		{"query is not decoded", "/old?q=a%26b+c&q=%2F", "/new?q=a%26b+c&q=%2F"},
+		{"query of the target comes first", "/target-query?b=2", "/new?a=1&b=2"},
+		{"wildcard before the end of the rule", "/files/a%20b/raw?page=2", "/raw/a%20b?page=2"},
+		{"wildcard at the end of the rule", "/api/users?page=2", "/users?page=2"},
+		{"exact rule wins over wildcard rule", "/api/v1/version?page=2", "/version?page=2"},
+		{"wildcard at the end captures the query", "/drop-query?page=2", "/dropped"},
+		{"rule text in the query only", "/login?next=/old", "/login?next=/old"},
+		{"rule with a query", "/search?q=old", "/search?q=new"},
+		{"rule with another query", "/search?q=other", "/search?q=other"},
+		{"no rule matches the path", "/older?page=2", "/older?page=2"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, register := range []string{"Pre", "Use"} {
+				e := echo.New()
+				if register == "Pre" {
+					e.Pre(Rewrite(rules))
+				} else {
+					e.Use(Rewrite(rules))
+				}
+				var got string
+				e.GET("/*", func(c *echo.Context) error {
+					got = c.Request().URL.String()
+					return c.NoContent(http.StatusOK)
+				})
+
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.requestPath, nil))
+
+				assert.Equal(t, http.StatusOK, rec.Code, register)
+				assert.Equal(t, tc.expect, got, register)
+			}
+		})
+	}
+}
+
 // TestRewriteOverlappingRulesDeterministicOrder asserts that when several rules match the same
 // request, the most specific rule always wins, on every request. Before the rules were evaluated
 // in a fixed order, ranging over the rules map made identical requests rewrite to different paths
