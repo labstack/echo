@@ -64,12 +64,15 @@ func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			timed := req.WithContext(timeoutContext)
 			c.SetRequest(timed)
 			defer func() {
-				// Parsing consumes the shared body. Copy the parsed values from
-				// the request that is active now, not from timed: inner
-				// middleware may have replaced it with its own copy.
+				// Parsing consumes the shared body. Preserve the parsed values,
+				// active body reader and query cache from the request that is
+				// active now: inner middleware may have replaced it with its own copy.
 				current := c.Request()
-				req.Form, req.PostForm, req.MultipartForm = current.Form, current.PostForm, current.MultipartForm
-				c.SetRequest(req)
+				if current.Form != nil {
+					req.Form, req.PostForm, req.MultipartForm = current.Form, current.PostForm, current.MultipartForm
+				}
+				req.Body = current.Body
+				c.SetRequestPreservingQuery(req)
 			}()
 
 			if err := next(c); err != nil {

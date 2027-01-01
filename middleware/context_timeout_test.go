@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"github.com/labstack/echo/v5"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -277,4 +278,48 @@ func TestContextTimeoutPreservesParsedFormOfReplacedRequest(t *testing.T) {
 	assert.Same(t, req, c.Request())
 	assert.Equal(t, "alice", req.PostForm.Get("name"))
 	assert.Equal(t, "alice", req.Form.Get("name"))
+}
+
+func TestContextTimeoutKeepsOriginalParsedFormWhenReplacementIsUnparsed(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	assert.NoError(t, req.ParseForm())
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		c.SetRequest(c.Request().WithContext(context.Background()))
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "alice", req.PostForm.Get("name"))
+	assert.Equal(t, "alice", req.Form.Get("name"))
+}
+
+func TestContextTimeoutPreservesInnerBodyLimitReader(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", io.NopCloser(strings.NewReader("abcdef")))
+	req.ContentLength = -1
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(BodyLimit(5)(func(c *echo.Context) error {
+		return nil
+	}))(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	body, readErr := io.ReadAll(c.Request().Body)
+	assert.ErrorIs(t, readErr, echo.ErrStatusRequestEntityTooLarge)
+	assert.Equal(t, "abcde", string(body))
+}
+
+func TestContextTimeoutPreservesInnerQueryParamEdits(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/?q=original", nil)
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		c.QueryParams().Set("q", "edited")
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "edited", c.QueryParams().Get("q"))
 }

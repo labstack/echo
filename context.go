@@ -184,6 +184,12 @@ func (c *Context) SetRequest(r *http.Request) {
 	c.query = nil
 }
 
+// SetRequestPreservingQuery replaces the request while keeping cached query parameters.
+// The matched route, path and path values are unchanged.
+func (c *Context) SetRequestPreservingQuery(r *http.Request) {
+	c.request = r
+}
+
 // Response returns `*Response`.
 func (c *Context) Response() http.ResponseWriter {
 	return c.response
