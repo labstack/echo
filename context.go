@@ -354,8 +354,11 @@ func getRawQueryParam(query, name string) string {
 		if i := strings.IndexByte(seg, '='); i >= 0 {
 			key, value = seg[:i], seg[i+1:]
 		}
-		// Unescaping never makes a key longer, so a shorter key cannot match.
-		if len(key) < len(name) {
+		// Each %XX escape adds two bytes to the encoded key, and
+		// each byte of name can be escaped at most once. A '+' keeps
+		// its width. Skip impossible lengths before unescaping.
+		extra := len(key) - len(name)
+		if extra < 0 || extra%2 != 0 || extra/2 > len(name) {
 			continue
 		}
 		if seg == "" || strings.Contains(seg, ";") {
