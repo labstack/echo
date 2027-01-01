@@ -73,7 +73,8 @@ type ValuesExtractor func(c *echo.Context) ([]string, ExtractorSource, error)
 // Spaces around a source and its name are ignored, so "header:Authorization, query:token" works the same as
 // "header:Authorization,query:token". The `<cut-prefix>` is used as given, including its trailing space.
 //
-// An error is returned for a source that is not one of the possible values, for example "cookies:token".
+// An error is returned for a source that is not one of the possible values, for example "cookies:token", for an empty
+// name, and for a part after the name of a source other than header, for example "query:token:extra".
 //
 // limit sets the maximum amount how many lookups can be returned.
 func CreateExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
@@ -101,7 +102,8 @@ func createExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 		// A space after the comma in "header:A, query:b" would otherwise make " query" an unknown source that is
 		// skipped without an error. The cut-prefix is not trimmed, as its trailing space ("Bearer ") is significant.
 		name := strings.TrimSpace(parts[1])
-		switch strings.TrimSpace(parts[0]) {
+		kind := strings.TrimSpace(parts[0])
+		switch kind {
 		case "query":
 			extractors = append(extractors, valuesFromQuery(name, limit))
 		case "param":
@@ -119,6 +121,13 @@ func createExtractors(lookups string, limit uint) ([]ValuesExtractor, error) {
 		default:
 			// Skipping it would hide a typo such as "cookies:token" and leave that lookup unread.
 			return nil, fmt.Errorf("extractor source for lookup is not supported: %v", source)
+		}
+		if name == "" {
+			return nil, fmt.Errorf("extractor source for lookup has an empty name: %v", source)
+		}
+		// Only header has a third part, the cut-prefix.
+		if kind != "header" && len(parts) > 2 {
+			return nil, fmt.Errorf("extractor source for lookup has an unexpected part after the name: %v", source)
 		}
 	}
 	return extractors, nil
