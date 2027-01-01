@@ -89,6 +89,41 @@ func TestCreateExtractors(t *testing.T) {
 			whenLookups:       "query",
 			expectCreateError: "extractor source for lookup could not be split into needed parts: query",
 		},
+		{
+			name:              "nok, unknown source",
+			whenLookups:       "cookies:token",
+			expectCreateError: "extractor source for lookup is not supported: cookies:token",
+		},
+		{
+			name:              "nok, unknown source after a known one",
+			whenLookups:       "header:Authorization:Bearer ,cookies:token",
+			expectCreateError: "extractor source for lookup is not supported: cookies:token",
+		},
+		{
+			name:              "nok, source is case-sensitive",
+			whenLookups:       "Header:Authorization",
+			expectCreateError: "extractor source for lookup is not supported: Header:Authorization",
+		},
+		{
+			name:              "nok, empty name",
+			whenLookups:       "header:",
+			expectCreateError: "extractor source for lookup has an empty name: header:",
+		},
+		{
+			name:              "nok, empty name after a known source",
+			whenLookups:       "header:Authorization:Bearer ,cookie: ",
+			expectCreateError: "extractor source for lookup has an empty name: cookie: ",
+		},
+		{
+			name:              "nok, empty name with a cut-prefix",
+			whenLookups:       "header::Bearer ",
+			expectCreateError: "extractor source for lookup has an empty name: header::Bearer ",
+		},
+		{
+			name:              "nok, part after the name of a source other than header",
+			whenLookups:       "query:token:extra",
+			expectCreateError: "extractor source for lookup has an unexpected part after the name: query:token:extra",
+		},
 	}
 
 	for _, tc := range testCases {

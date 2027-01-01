@@ -312,14 +312,24 @@ func TestKeyAuthWithConfig_errors(t *testing.T) {
 			expectError: "echo key-auth middleware could not create key extractor: extractor source for lookup could not be split into needed parts: nope",
 		},
 		{
-			name: "ok, no extractors",
+			name: "nok, unknown extractor source",
 			whenConfig: KeyAuthConfig{
 				KeyLookup: "nope:nope",
 				Validator: func(c *echo.Context, key string, source ExtractorSource) (bool, error) {
 					return false, nil
 				},
 			},
-			expectError: "echo key-auth middleware could not create extractors from KeyLookup string",
+			expectError: "echo key-auth middleware could not create key extractor: extractor source for lookup is not supported: nope:nope",
+		},
+		{
+			name: "nok, unknown extractor source after a known one",
+			whenConfig: KeyAuthConfig{
+				KeyLookup: "header:X-API-Key,cookies:api_key",
+				Validator: func(c *echo.Context, key string, source ExtractorSource) (bool, error) {
+					return false, nil
+				},
+			},
+			expectError: "echo key-auth middleware could not create key extractor: extractor source for lookup is not supported: cookies:api_key",
 		},
 	}
 
