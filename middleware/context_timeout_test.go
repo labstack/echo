@@ -327,3 +327,79 @@ func TestContextTimeoutPreservesInnerQueryParamEdits(t *testing.T) {
 	assert.Same(t, req, c.Request())
 	assert.Equal(t, "edited", c.QueryParams().Get("q"))
 }
+
+func TestContextTimeoutPreservesReplacedRequestQuery(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/?q=original", nil)
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		replacement := c.Request().Clone(context.Background())
+		replacement.URL.RawQuery = "q=replaced"
+		c.SetRequest(replacement)
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "q=replaced", c.QueryString())
+	assert.Equal(t, "replaced", c.QueryParam("q"))
+}
+
+func TestContextTimeoutRestoresContentLengthWithBody(t *testing.T) {
+	t.Parallel()
+	const payload = `{"name":"alice"}`
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Content-Type", "application/json")
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		replacement := c.Request().Clone(context.Background())
+		replacement.Body = io.NopCloser(strings.NewReader(payload))
+		replacement.ContentLength = int64(len(payload))
+		c.SetRequest(replacement)
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, int64(len(payload)), req.ContentLength)
+	var got struct {
+		Name string `json:"name"`
+	}
+	assert.NoError(t, echo.BindBody(c, &got))
+	assert.Equal(t, "alice", got.Name)
+}
+
+func TestContextTimeoutDropsParsedFormWhenReplacedBodyDiffers(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	assert.NoError(t, req.ParseForm())
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		replacement := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=bob"))
+		replacement.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		c.SetRequest(replacement)
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "bob", c.FormValue("name"))
+}
+
+func TestContextTimeoutKeepsParsedFormWhenReplacementOnlyWrapsBody(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("name=alice"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	assert.NoError(t, req.ParseForm())
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
+		replacement := c.Request().WithContext(context.Background())
+		replacement.Body = &limitedReader{BodyLimitConfig: BodyLimitConfig{LimitBytes: 1 << 20}, reader: replacement.Body}
+		replacement.Form = nil
+		replacement.PostForm = nil
+		replacement.MultipartForm = nil
+		c.SetRequest(replacement)
+		return nil
+	})(c)
+	assert.NoError(t, err)
+	assert.Same(t, req, c.Request())
+	assert.Equal(t, "alice", req.Form.Get("name"))
+}

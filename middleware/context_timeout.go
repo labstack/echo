@@ -6,6 +6,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -65,13 +66,21 @@ func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			c.SetRequest(timed)
 			defer func() {
 				// Parsing consumes the shared body. Preserve the parsed values,
-				// active body reader and query cache from the request that is
-				// active now: inner middleware may have replaced it with its own copy.
+				// active body reader, body length and query from the request that
+				// is active now: inner middleware may have replaced it with its own copy.
 				current := c.Request()
 				if current.Form != nil {
 					req.Form, req.PostForm, req.MultipartForm = current.Form, current.PostForm, current.MultipartForm
+				} else if req.Form != nil && !sameBody(current.Body, req.Body) {
+					// The active request was never parsed and no longer reads the
+					// original body, so the original parsed values are stale.
+					req.Form, req.PostForm, req.MultipartForm = nil, nil, nil
+				}
+				if current.URL != nil && req.URL != nil {
+					req.URL.RawQuery = current.URL.RawQuery
 				}
 				req.Body = current.Body
+				req.ContentLength = current.ContentLength
 				c.SetRequestPreservingQuery(req)
 			}()
 
@@ -81,4 +90,21 @@ func (config ContextTimeoutConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			return nil
 		}
 	}, nil
+}
+
+// sameBody reports whether current still refers to the original request body.
+// BodyLimit replaces the body with its own wrapper, so unwrap that reader before
+// concluding the body content changed.
+func sameBody(current, original io.ReadCloser) bool {
+	for current != nil {
+		if current == original {
+			return true
+		}
+		lr, ok := current.(*limitedReader)
+		if !ok {
+			return false
+		}
+		current = lr.reader
+	}
+	return original == nil
 }
