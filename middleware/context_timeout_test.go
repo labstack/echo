@@ -287,7 +287,11 @@ func TestContextTimeoutKeepsOriginalParsedFormWhenReplacementIsUnparsed(t *testi
 	assert.NoError(t, req.ParseForm())
 	c := echo.New().NewContext(req, httptest.NewRecorder())
 	err := ContextTimeout(time.Second)(func(c *echo.Context) error {
-		c.SetRequest(c.Request().WithContext(context.Background()))
+		replacement := c.Request().WithContext(context.Background())
+		replacement.Form = nil
+		replacement.PostForm = nil
+		replacement.MultipartForm = nil
+		c.SetRequest(replacement)
 		return nil
 	})(c)
 	assert.NoError(t, err)
