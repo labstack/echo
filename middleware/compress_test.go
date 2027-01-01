@@ -860,3 +860,93 @@ func BenchmarkGzip(b *testing.B) {
 		h(c)
 	}
 }
+
+func TestGzip_HoldsWriterOnlyWhileCompressing(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler func(rw http.ResponseWriter)
+		holds   bool
+	}{
+		{name: "nothing written yet", handler: func(rw http.ResponseWriter) {}},
+		{name: "status only", handler: func(rw http.ResponseWriter) { rw.WriteHeader(http.StatusNotModified) }},
+		{name: "below the minimum length", handler: func(rw http.ResponseWriter) { _, _ = rw.Write([]byte("short")) }},
+		{name: "already encoded", handler: func(rw http.ResponseWriter) {
+			rw.Header().Set(echo.HeaderContentEncoding, "br")
+			_, _ = rw.Write([]byte("an already encoded body"))
+		}},
+		{name: "minimum length reached", handler: func(rw http.ResponseWriter) { _, _ = rw.Write([]byte("0123456789")) }, holds: true},
+		{name: "minimum length reached by several writes", handler: func(rw http.ResponseWriter) {
+			_, _ = rw.Write([]byte("01234"))
+			_, _ = rw.Write([]byte("56789"))
+		}, holds: true},
+		{name: "flushed", handler: func(rw http.ResponseWriter) { rw.(http.Flusher).Flush() }, holds: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+			c := e.NewContext(req, httptest.NewRecorder())
+
+			h := GzipWithConfig(GzipConfig{MinLength: 10})(func(c *echo.Context) error {
+				grw := c.Response().(*gzipResponseWriter)
+				assert.Nil(t, grw.gzipWriter)
+				tt.handler(grw)
+				assert.Equal(t, tt.holds, grw.gzipWriter != nil)
+				return nil
+			})
+			assert.NoError(t, h(c))
+		})
+	}
+}
+
+func TestGzip_WriteAfterRecoveredBeforePanic(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	res, err := echo.UnwrapResponse(c.Response())
+	require.NoError(t, err)
+	failed := false
+	res.Before(func() {
+		if !failed {
+			failed = true
+			panic("before callback")
+		}
+	})
+
+	h := Gzip()(func(c *echo.Context) error {
+		assert.Panics(t, func() { _ = c.String(http.StatusOK, "first") })
+		return c.String(http.StatusInternalServerError, "second")
+	})
+	require.NoError(t, h(c))
+
+	r, err := gzip.NewReader(rec.Body)
+	require.NoError(t, err)
+	body, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, "second", string(body))
+}
+
+func TestGzip_ReusesWriters(t *testing.T) {
+	const requests = 100
+	created := 0
+	e := echo.New()
+	h := Gzip()(func(c *echo.Context) error {
+		pool := c.Response().(*gzipResponseWriter).pool
+		pool.New = func() any {
+			created++
+			return gzip.NewWriter(io.Discard)
+		}
+		return c.String(http.StatusOK, "test")
+	})
+	for range requests {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(echo.HeaderAcceptEncoding, gzipScheme)
+		require.NoError(t, h(e.NewContext(req, httptest.NewRecorder())))
+	}
+	// The race detector makes sync.Pool drop some objects on purpose, so only require that most are reused.
+	assert.Less(t, created, requests*3/4)
+}
