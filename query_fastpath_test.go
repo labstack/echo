@@ -51,11 +51,13 @@ func TestGetRawQueryParamMatchesStdlib(t *testing.T) {
 		"empty=&x=1",
 		"a=1&&b=2", // empty segment
 
+		"a+b=1&a%20b=2",
+		"%E4%B8%AD=1&%E4%B8%ADx=2",
 		"na%6De=1&name=2",      // escaped key is longer than the name it matches
 		"names=1&nam=2&name=3", // keys that are longer or shorter than the name
 		"n%61me=a;b&name=2",    // escaped key in a segment with a raw ';'
 	}
-	names := []string{"a", "b", "c", "d", "e", "name", "age", "q", "empty", "x", "a=b", "missing", ""}
+	names := []string{"a", "b", "c", "d", "e", "name", "age", "q", "empty", "x", "a=b", "a b", "中", "中x", "missing", ""}
 
 	for _, q := range queries {
 		want, _ := url.ParseQuery(q) // url.Values; mirrors URL.Query() (error ignored)
@@ -76,4 +78,24 @@ func BenchmarkQueryParam_EscapedKeySemicolon(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = getRawQueryParam("n%61me=a;b&name=2", "name")
 	}
+}
+
+func BenchmarkQueryParamEncodedFilters(b *testing.B) {
+	const query = "filter%5Bstatus%5D=open&filter%5Bauthor%5D=jon&page=2"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = getRawQueryParam(query, "page")
+	}
+}
+
+func FuzzQueryParamMatchesParseQuery(f *testing.F) {
+	f.Add("filter%5Bstatus%5D=open&page=2", "page")
+	f.Add("a%20b=first&a+b=second", "a b")
+	f.Add("%ZZ=invalid&%25=valid", "%")
+	f.Fuzz(func(t *testing.T, query, name string) {
+		values, _ := url.ParseQuery(query)
+		if got, want := getRawQueryParam(query, name), values.Get(name); got != want {
+			t.Fatalf("getRawQueryParam(%q, %q) = %q, want %q", query, name, got, want)
+		}
+	})
 }
