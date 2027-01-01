@@ -45,8 +45,11 @@ type GzipConfig struct {
 }
 
 type gzipResponseWriter struct {
-	io.Writer
 	http.ResponseWriter
+	// gzipWriter is nil until compression starts. A used writer keeps about 1 MB of compression state, so a handler
+	// that has not written yet, or whose response is never compressed, must not hold one.
+	gzipWriter        *gzip.Writer
+	pool              *sync.Pool
 	wroteHeader       bool
 	wroteBody         bool
 	minLength         int
@@ -94,19 +97,13 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 			res.Header().Add(echo.HeaderVary, echo.HeaderAcceptEncoding)
 			var succeeded bool
 			if acceptsGzip(c.Request().Header.Values(echo.HeaderAcceptEncoding)) {
-				i := pool.Get()
-				w, ok := i.(*gzip.Writer)
-				if !ok {
-					return echo.NewHTTPError(http.StatusInternalServerError, "invalid pool object")
-				}
 				rw := res
-				w.Reset(rw)
 				buf := bpool.Get().(*bytes.Buffer)
 				buf.Reset()
 
 				grw := &gzipResponseWriter{
-					Writer:         w,
 					ResponseWriter: rw,
+					pool:           &pool,
 					minLength:      config.MinLength,
 					buffer:         buf,
 				}
@@ -120,9 +117,8 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 					// a) handler response had only response code and no response body (ala 404 or redirects etc). Response code need to be written now.
 					// b) body is shorter than our minimum length threshold and being buffered currently and needs to be written
 					// Responses already encoded by the handler pass through unchanged.
-					if grw.passthrough || (succeeded && grw.passThroughIfEncoded()) {
-						w.Reset(io.Discard)
-					} else if !grw.wroteBody && !grw.minLengthExceeded {
+					passthrough := grw.passthrough || (succeeded && grw.passThroughIfEncoded())
+					if !passthrough && !grw.wroteBody && !grw.minLengthExceeded {
 						// Nothing was compressed, so no coding applies to the body that follows.
 						res.Header().Del(echo.HeaderContentEncoding)
 						if !succeeded {
@@ -132,18 +128,18 @@ func (config GzipConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
 						if grw.wroteHeader {
 							rw.WriteHeader(grw.code)
 						}
-						w.Reset(io.Discard)
-					} else if !grw.minLengthExceeded {
+					} else if !passthrough && !grw.minLengthExceeded {
 						// Write uncompressed response
 						if grw.wroteHeader {
 							grw.ResponseWriter.WriteHeader(grw.code)
 						}
 						_, _ = grw.buffer.WriteTo(rw)
-						w.Reset(io.Discard)
 					}
-					_ = w.Close()
+					if gw := grw.gzipWriter; gw != nil {
+						_ = gw.Close()
+						pool.Put(gw)
+					}
 					bpool.Put(buf)
-					pool.Put(w)
 				}()
 			}
 			err := next(c)
@@ -182,25 +178,16 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	w.wroteBody = true
 
 	if !w.minLengthExceeded {
-		n, err := w.buffer.Write(b)
-
-		if w.buffer.Len() >= w.minLength {
-			w.minLengthExceeded = true
-
-			// The minimum length is exceeded, add Content-Encoding header and write the header
-			w.startCompression()
-
-			if _, err := w.Writer.Write(w.buffer.Bytes()); err != nil {
-				return 0, err
-			}
-			// Report only the caller's bytes; the buffer also holds earlier writes.
-			return len(b), nil
+		if w.buffer.Len()+len(b) < w.minLength {
+			return w.buffer.Write(b)
 		}
-
-		return n, err
+		// The minimum length is reached, so this and all later writes go to the gzip writer without buffering.
+		if err := w.startCompression(); err != nil {
+			return 0, err
+		}
 	}
 
-	return w.Writer.Write(b)
+	return w.gzipWriter.Write(b)
 }
 
 func (w *gzipResponseWriter) Flush() {
@@ -212,25 +199,28 @@ func (w *gzipResponseWriter) Flush() {
 
 	if !w.minLengthExceeded {
 		// Enforce compression because we will not know how much more data will come
-		w.minLengthExceeded = true
-		w.startCompression()
-
-		_, _ = w.Writer.Write(w.buffer.Bytes())
+		_ = w.startCompression()
 	}
 
-	if gw, ok := w.Writer.(*gzip.Writer); ok {
-		gw.Flush()
-	}
+	_ = w.gzipWriter.Flush()
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-// startCompression commits gzip headers once the response is known to be compressed.
-func (w *gzipResponseWriter) startCompression() {
+// startCompression takes a gzip writer from the pool, commits gzip headers once the response is known to be compressed
+// and compresses what was buffered so far.
+func (w *gzipResponseWriter) startCompression() error {
+	w.minLengthExceeded = true
+	// Set the writer before WriteHeader: if a Before callback panics there and the handler recovers, later writes need it.
+	w.gzipWriter = w.pool.Get().(*gzip.Writer)
+	w.gzipWriter.Reset(w.ResponseWriter)
+
 	w.Header().Set(echo.HeaderContentEncoding, gzipScheme) // Issue #806
 	w.Header().Del(echo.HeaderContentLength)               // Issue #444
 	if w.wroteHeader {
 		w.ResponseWriter.WriteHeader(w.code)
 	}
+	_, err := w.gzipWriter.Write(w.buffer.Bytes())
+	return err
 }
 
 // passThroughIfEncoded switches to the underlying writer before gzip handles the body.
@@ -282,10 +272,7 @@ func (w *gzipResponseWriter) Push(target string, opts *http.PushOptions) error {
 func gzipCompressPool(config GzipConfig) sync.Pool {
 	return sync.Pool{
 		New: func() any {
-			w, err := gzip.NewWriterLevel(io.Discard, config.Level)
-			if err != nil {
-				return err
-			}
+			w, _ := gzip.NewWriterLevel(io.Discard, config.Level) // ToMiddleware has validated the level
 			return w
 		},
 	}
