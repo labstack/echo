@@ -511,6 +511,26 @@ func TestValuesFromCookie(t *testing.T) {
 	}
 }
 
+func TestValuesFromForm_queryBodyAfterParseForm(t *testing.T) {
+	for _, method := range []string{http.MethodPost, echo.QUERY} {
+		for _, parsed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, parsed before: %v", method, parsed), func(t *testing.T) {
+				req := httptest.NewRequest(method, "/?a=1", strings.NewReader("token=abc"))
+				req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+				if parsed {
+					assert.NoError(t, req.ParseForm())
+				}
+				c := echo.New().NewContext(req, httptest.NewRecorder())
+
+				values, source, err := valuesFromForm("token", 1)(c)
+				assert.NoError(t, err)
+				assert.Equal(t, ExtractorSourceForm, source)
+				assert.Equal(t, []string{"abc"}, values)
+			})
+		}
+	}
+}
+
 func TestValuesFromForm(t *testing.T) {
 	examplePostFormRequest := func(mod func(v *url.Values)) *http.Request {
 		f := make(url.Values)
