@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -410,7 +411,8 @@ func (c *Context) FormValue(name string) string {
 //   - If the form state is already initialized (Request.Form != nil), it is
 //     reused as-is, matching net/http Request.FormValue semantics. An unread
 //     multipart body is not consumed/spooled (e.g. when called from
-//     Echo.Pre, before BodyLimit can act).
+//     Echo.Pre, before BodyLimit can act). Only the urlencoded body of a
+//     QUERY request, which Request.ParseForm does not read, is added.
 //   - Otherwise the form is parsed once with the configured
 //     FormParseMaxMemory via FormValues.
 //   - If parsing fails, whatever net/http managed to parse into
@@ -420,6 +422,7 @@ func (c *Context) FormValue(name string) string {
 // FormValues keeps its strict contract and still reports the parse error.
 func (c *Context) bestEffortFormValues() url.Values {
 	if c.request.Form != nil {
+		_ = c.readQueryForm()
 		return c.request.Form
 	}
 	values, _ := c.FormValues()
@@ -450,15 +453,57 @@ func (c *Context) FormValues() (url.Values, error) {
 	// while earlier releases reject conflicting duplicates.
 	mediaType, _, _ := strings.Cut(c.request.Header.Get(HeaderContentType), ";")
 	if strings.EqualFold(strings.TrimSpace(mediaType), MIMEMultipartForm) {
-		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
+		if err := c.parseMultipartForm(); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := c.request.ParseForm(); err != nil {
+		if err := c.parseForm((*http.Request).ParseForm); err != nil {
 			return nil, err
 		}
 	}
 	return c.request.Form, nil
+}
+
+func (c *Context) parseMultipartForm() error {
+	return c.parseForm(func(r *http.Request) error {
+		return r.ParseMultipartForm(c.formParseMaxMemory)
+	})
+}
+
+// parseForm calls parse with the current request. net/http reads a urlencoded body only for POST, PUT and PATCH,
+// but QUERY (RFC 10008) sends its form in the body too, so parse gets a copy of a QUERY request with the POST method.
+func (c *Context) parseForm(parse func(r *http.Request) error) error {
+	if c.request.Method != QUERY {
+		return parse(c.request)
+	}
+	formErr := c.readQueryForm()
+	r := *c.request
+	r.Method = http.MethodPost
+	err := parse(&r)
+	c.request.Form, c.request.PostForm, c.request.MultipartForm = r.Form, r.PostForm, r.MultipartForm
+	if err == nil {
+		err = formErr
+	}
+	return err
+}
+
+// readQueryForm adds the urlencoded body of a QUERY request to forms that an earlier Request.ParseForm call, for
+// example in a middleware, has set without reading the body. It does not read a multipart body.
+func (c *Context) readQueryForm() error {
+	r := c.request
+	if r.Method != QUERY || r.Form == nil || len(r.PostForm) != 0 || r.MultipartForm != nil {
+		return nil
+	}
+	post := *r
+	post.Method = http.MethodPost
+	post.PostForm = nil
+	err := post.ParseForm()
+	r.PostForm = post.PostForm
+	// ParseForm leaves an existing Form as it is, so add the body values in front, like it does for a new one.
+	for k, v := range r.PostForm {
+		r.Form[k] = append(slices.Clone(v), r.Form[k]...)
+	}
+	return err
 }
 
 // FormFile returns the multipart form file for the provided name.
@@ -478,7 +523,7 @@ func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
 
 // MultipartForm returns the multipart form.
 func (c *Context) MultipartForm() (*multipart.Form, error) {
-	err := c.request.ParseMultipartForm(c.formParseMaxMemory)
+	err := c.parseMultipartForm()
 	return c.request.MultipartForm, err
 }
 

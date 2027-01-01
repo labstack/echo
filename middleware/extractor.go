@@ -243,9 +243,7 @@ func valuesFromForm(name string, limit uint) ValuesExtractor {
 		limit = 1
 	}
 	return func(c *echo.Context) ([]string, ExtractorSource, error) {
-		if c.Request().Form == nil {
-			_, _ = c.MultipartForm() // we want to trigger c.request.ParseMultipartForm(c.formParseMaxMemory)
-		}
+		_ = c.FormValue(name) // we want to trigger the form parsing, including a QUERY body left unread by an earlier ParseForm
 		values := c.Request().Form[name]
 		if len(values) == 0 {
 			return nil, ExtractorSourceForm, errFormExtractorValueMissing
