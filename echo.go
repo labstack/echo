@@ -970,8 +970,13 @@ type defaultFS struct {
 // NewDefaultFS returns a new defaultFS instance which allows `fs.FS.Open` to have absolute paths as input if it matches
 // then given dir as prefix.
 func NewDefaultFS(dir string) fs.FS {
+	prefix := filepath.ToSlash(dir)
+	volLen := len(filepath.VolumeName(dir))
+	for len(prefix) > volLen+1 && prefix[len(prefix)-1] == '/' {
+		prefix = prefix[:len(prefix)-1]
+	}
 	return &defaultFS{
-		prefix: dir,
+		prefix: prefix,
 		fs:     os.DirFS(dir),
 	}
 }
@@ -981,11 +986,22 @@ func (fs defaultFS) Open(name string) (fs.File, error) {
 	// For example `f.Name()` returns file names as absolute paths (e.g. `/tmp/data.csv`) so in case user wants to open
 	// a file with an absolute path we need to remove prefix and then call fs.FS.Open().
 	// not to force users to cut prefix from file name we do it here.
-	if filepath.IsAbs(name) {
-		if strings.HasPrefix(name, fs.prefix) {
-			name = name[len(fs.prefix):]
-			if len(name) > 1 && os.IsPathSeparator(name[0]) {
-				name = name[1:]
+	if filepath.IsAbs(name) && filepath.IsAbs(fs.prefix) {
+		slashed := filepath.ToSlash(name)
+		switch {
+		case slashed == fs.prefix:
+			name = "."
+		case strings.HasSuffix(fs.prefix, "/"):
+			if rest, ok := strings.CutPrefix(slashed, fs.prefix); ok {
+				name = rest
+			}
+		default:
+			if rest, ok := strings.CutPrefix(slashed, fs.prefix+"/"); ok {
+				if rest == "" {
+					name = "."
+				} else {
+					name = rest
+				}
 			}
 		}
 	}
@@ -1001,10 +1017,7 @@ func subFS(currentFs fs.FS, root string) (fs.FS, error) {
 		if !filepath.IsAbs(root) {
 			root = filepath.Join(dFS.prefix, root)
 		}
-		return &defaultFS{
-			prefix: root,
-			fs:     os.DirFS(root),
-		}, nil
+		return NewDefaultFS(root), nil
 	}
 	return fs.Sub(currentFs, root)
 }

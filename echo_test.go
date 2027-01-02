@@ -134,6 +134,193 @@ func TestNewDefaultFS(t *testing.T) {
 	}
 }
 
+func TestNewDefaultFS_PrefixBoundaryAndRoot(t *testing.T) {
+	parentDir := t.TempDir()
+	rootDir := filepath.Join(parentDir, "app")
+	if err := os.MkdirAll(filepath.Join(rootDir, "2"), 0755); err != nil {
+		t.Fatalf("failed to create root dirs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "2", "file.txt"), []byte("inside-root-2"), 0644); err != nil {
+		t.Fatalf("failed to write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "index.html"), []byte("root-index"), 0644); err != nil {
+		t.Fatalf("failed to write index.html: %v", err)
+	}
+	rootWithSep := rootDir + string(os.PathSeparator)
+	siblingPath := filepath.Join(parentDir, "app2", "file.txt")
+
+	t.Run("rejects sibling path sharing string prefix", func(t *testing.T) {
+		for _, dir := range []string{rootDir, rootWithSep} {
+			myFs := NewDefaultFS(dir)
+			f, err := myFs.Open(siblingPath)
+			if f != nil {
+				_ = f.Close()
+			}
+			assert.ErrorIs(t, err, fs.ErrInvalid)
+		}
+	})
+
+	t.Run("opens root directory by absolute path with or without trailing separator", func(t *testing.T) {
+		for _, dir := range []string{rootDir, rootWithSep} {
+			myFs := NewDefaultFS(dir)
+			for _, target := range []string{rootDir, rootWithSep} {
+				f, err := myFs.Open(target)
+				if assert.NoError(t, err) {
+					info, statErr := f.Stat()
+					assert.NoError(t, statErr)
+					assert.True(t, info.IsDir())
+					_ = f.Close()
+				}
+			}
+		}
+	})
+
+	t.Run("Context.File serves root index and rejects sibling prefix collision", func(t *testing.T) {
+		e := New()
+		e.Filesystem = NewDefaultFS(rootDir)
+		e.GET("/root", func(c *Context) error {
+			return c.File(rootDir)
+		})
+		e.GET("/sibling", func(c *Context) error {
+			return c.File(siblingPath)
+		})
+
+		status, body := request(http.MethodGet, "/root", e)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, "root-index", body)
+
+		status, _ = request(http.MethodGet, "/sibling", e)
+		assert.Equal(t, http.StatusNotFound, status)
+	})
+
+	t.Run("opens filesystem root and child files", func(t *testing.T) {
+		sep := string(os.PathSeparator)
+		volRoot := filepath.VolumeName(rootDir) + sep
+		for _, dir := range []string{volRoot, volRoot + sep + sep} {
+			myFs := NewDefaultFS(dir)
+			f, err := myFs.Open(volRoot)
+			if assert.NoError(t, err) {
+				info, statErr := f.Stat()
+				assert.NoError(t, statErr)
+				assert.True(t, info.IsDir())
+				_ = f.Close()
+			}
+
+			f, err = myFs.Open(filepath.Join(rootDir, "index.html"))
+			if assert.NoError(t, err) {
+				contents, readErr := io.ReadAll(f)
+				assert.NoError(t, readErr)
+				assert.Equal(t, []byte("root-index"), contents)
+				_ = f.Close()
+			}
+		}
+	})
+
+	t.Run("preserves dot segments in dir prefix", func(t *testing.T) {
+		sep := string(os.PathSeparator)
+		dotDir := parentDir + sep + "." + sep + "app"
+		for _, dir := range []string{dotDir, dotDir + sep} {
+			myFs := NewDefaultFS(dir)
+			f, err := myFs.Open(dotDir + sep + "index.html")
+			if assert.NoError(t, err) {
+				contents, readErr := io.ReadAll(f)
+				assert.NoError(t, readErr)
+				assert.Equal(t, []byte("root-index"), contents)
+				_ = f.Close()
+			}
+
+			f, err = myFs.Open(dotDir)
+			if assert.NoError(t, err) {
+				info, statErr := f.Stat()
+				assert.NoError(t, statErr)
+				assert.True(t, info.IsDir())
+				_ = f.Close()
+			}
+		}
+	})
+
+	t.Run("preserves symlink traversal in dir prefix instead of lexically cleaning", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows resolves .. lexically before symlink traversal")
+		}
+		baseDir := t.TempDir()
+		realApp := filepath.Join(baseDir, "app")
+		otherNested := filepath.Join(baseDir, "other", "nested")
+		otherApp := filepath.Join(baseDir, "other", "app")
+		for _, dir := range []string{realApp, otherNested, otherApp} {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatalf("failed to create dir %s: %v", dir, err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(realApp, "file.txt"), []byte("base-app"), 0644); err != nil {
+			t.Fatalf("failed to write base app file: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(otherApp, "file.txt"), []byte("other-app"), 0644); err != nil {
+			t.Fatalf("failed to write other app file: %v", err)
+		}
+
+		linkPath := filepath.Join(baseDir, "link")
+		if err := os.Symlink(otherNested, linkPath); err != nil {
+			t.Fatalf("failed to create symlink: %v", err)
+		}
+
+		sep := string(os.PathSeparator)
+		symlinkDir := linkPath + sep + ".." + sep + "app"
+		for _, dir := range []string{symlinkDir, symlinkDir + sep} {
+			myFs := NewDefaultFS(dir)
+
+			// Opening the lexically cleaned path must be rejected instead of opening the symlink target.
+			f, err := myFs.Open(filepath.Join(realApp, "file.txt"))
+			if f != nil {
+				_ = f.Close()
+			}
+			assert.ErrorIs(t, err, fs.ErrInvalid)
+
+			// Opening via the original dir spelling must succeed and read from the symlink target.
+			f, err = myFs.Open(symlinkDir + sep + "file.txt")
+			if assert.NoError(t, err) {
+				contents, readErr := io.ReadAll(f)
+				assert.NoError(t, readErr)
+				assert.Equal(t, []byte("other-app"), contents)
+				_ = f.Close()
+			}
+		}
+	})
+
+	t.Run("handles empty dir and rejects unclean remainders", func(t *testing.T) {
+		emptyFs := NewDefaultFS("")
+		dFS, ok := emptyFs.(*defaultFS)
+		require.True(t, ok)
+		assert.Equal(t, "", dFS.prefix)
+
+		target := filepath.Join(rootDir, "index.html")
+		f, err := emptyFs.Open(target)
+		if f != nil {
+			_ = f.Close()
+		}
+		assert.Error(t, err)
+		var pathErr *fs.PathError
+		if assert.ErrorAs(t, err, &pathErr) {
+			assert.Equal(t, target, pathErr.Path)
+		}
+
+		sep := string(os.PathSeparator)
+		myFs := NewDefaultFS(rootDir)
+		uncleanTargets := []string{
+			rootDir + sep + sep + "index.html",
+			filepath.Join(rootDir, "2") + sep,
+			rootDir + sep + ".." + sep + "app" + sep + "index.html",
+		}
+		for _, unclean := range uncleanTargets {
+			f, err := myFs.Open(unclean)
+			if f != nil {
+				_ = f.Close()
+			}
+			assert.ErrorIs(t, err, fs.ErrInvalid, "expected ErrInvalid for %q", unclean)
+		}
+	})
+}
+
 func TestEcho_StaticFS(t *testing.T) {
 	dotsInFilenameFS := fstest.MapFS{
 		// On Windows filename `%2f..` can not be created but in Linux it is possible.
