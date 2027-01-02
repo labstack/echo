@@ -82,6 +82,37 @@ func TestProblemDetailsHTTPErrorHandler(t *testing.T) {
 			expectBody:   `{"type":"about:blank","title":"I'm a teapot","status":418}` + "\n",
 		},
 		{
+			name:         "ok, expose error = false, BindingError",
+			whenError:    NewBindingError("id", []string{"x"}, "failed to bind field value to int", errors.New("internal_error")),
+			expectStatus: http.StatusBadRequest,
+			expectBody:   `{"type":"about:blank","title":"Bad Request","status":400,"detail":"failed to bind field value to int, field=id"}` + "\n",
+		},
+		{
+			name:             "ok, expose error = true, BindingError",
+			givenExposeError: true,
+			whenError:        NewBindingError("id", []string{"x"}, "failed to bind field value to int", errors.New("internal_error")),
+			expectStatus:     http.StatusBadRequest,
+			expectBody:       `{"type":"about:blank","title":"Bad Request","status":400,"detail":"failed to bind field value to int: internal_error, field=id"}` + "\n",
+		},
+		{
+			name:         "ok, expose error = false, wrapped BindingError",
+			whenError:    fmt.Errorf("handler: %w", NewBindingError("id", []string{""}, "required field value is empty", nil)),
+			expectStatus: http.StatusBadRequest,
+			expectBody:   `{"type":"about:blank","title":"Bad Request","status":400,"detail":"required field value is empty, field=id"}` + "\n",
+		},
+		{
+			name:         "ok, expose error = false, HTTPError wrapping BindingError keeps its own message",
+			whenError:    NewHTTPError(http.StatusUnprocessableEntity, "invalid request").Wrap(NewBindingError("id", []string{"x"}, "query param", nil)),
+			expectStatus: http.StatusUnprocessableEntity,
+			expectBody:   `{"type":"about:blank","title":"Unprocessable Entity","status":422,"detail":"invalid request"}` + "\n",
+		},
+		{
+			name:         "ok, expose error = false, BindingError wrapping HTTPError",
+			whenError:    NewBindingError("id", []string{"x"}, "query param", NewHTTPError(http.StatusTeapot, "inner")),
+			expectStatus: http.StatusBadRequest,
+			expectBody:   `{"type":"about:blank","title":"Bad Request","status":400,"detail":"query param, field=id"}` + "\n",
+		},
+		{
 			name:             "ok, expose error = true, plain error",
 			givenExposeError: true,
 			whenError:        fmt.Errorf("my errors wraps: %w", errors.New("internal_error")),

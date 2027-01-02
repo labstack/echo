@@ -57,8 +57,9 @@ type ProblemErrorer interface {
 //  2. Else if err (or any error wrapped by it) implements ProblemErrorer, ProblemError() is used.
 //  3. Else a *ProblemError is built from err's HTTPStatusCoder status code (defaulting to 500).
 //     For *HTTPError, Detail is set to its Message, further extended with the wrapped error's
-//     message when exposeError is true. For any other error, Detail is only populated (with
-//     err.Error()) when exposeError is true.
+//     message when exposeError is true. For *BindingError, Detail also names the field that failed
+//     to bind. For any other error, Detail is only populated (with err.Error()) when exposeError
+//     is true.
 //
 // Any zero-value Type, Title or Status field is defaulted to "about:blank", the status text
 // of Status, and 500 respectively.
@@ -88,7 +89,16 @@ func ProblemDetailsHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 			}
 
 			var he *HTTPError
-			if errors.As(err, &he) {
+			var be *BindingError
+			isHTTPError := errors.As(err, &he)
+			// BindingError embeds *HTTPError, so errors.As does not find it as one.
+			// An *HTTPError that wraps a BindingError keeps its own message.
+			if errors.As(err, &be) && !(isHTTPError && errors.As(he, new(*BindingError))) {
+				he = be.HTTPError
+			} else {
+				be = nil
+			}
+			if he != nil {
 				pe.Detail = he.Message
 				if exposeError {
 					if wrapped := he.Unwrap(); wrapped != nil {
@@ -98,6 +108,9 @@ func ProblemDetailsHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 							pe.Detail = fmt.Sprintf("%s: %s", pe.Detail, wrapped.Error())
 						}
 					}
+				}
+				if be != nil {
+					pe.Detail = fmt.Sprintf("%s, field=%s", pe.Detail, be.Field)
 				}
 			} else if exposeError {
 				pe.Detail = err.Error()
