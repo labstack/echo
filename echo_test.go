@@ -134,6 +134,78 @@ func TestNewDefaultFS(t *testing.T) {
 	}
 }
 
+func TestNewDefaultFS_PrefixBoundaryAndRoot(t *testing.T) {
+	parentDir := t.TempDir()
+	rootDir := filepath.Join(parentDir, "app")
+	if err := os.MkdirAll(filepath.Join(rootDir, "2"), 0755); err != nil {
+		t.Fatalf("failed to create root dirs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "2", "file.txt"), []byte("inside-root-2"), 0644); err != nil {
+		t.Fatalf("failed to write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootDir, "index.html"), []byte("root-index"), 0644); err != nil {
+		t.Fatalf("failed to write index.html: %v", err)
+	}
+	rootWithSep := rootDir + string(os.PathSeparator)
+	siblingPath := filepath.Join(parentDir, "app2", "file.txt")
+
+	t.Run("rejects sibling path sharing string prefix", func(t *testing.T) {
+		for _, dir := range []string{rootDir, rootWithSep} {
+			myFs := NewDefaultFS(dir)
+			f, err := myFs.Open(siblingPath)
+			if f != nil {
+				_ = f.Close()
+			}
+			assert.ErrorIs(t, err, fs.ErrInvalid)
+		}
+	})
+
+	t.Run("opens root directory by absolute path with or without trailing separator", func(t *testing.T) {
+		for _, dir := range []string{rootDir, rootWithSep} {
+			myFs := NewDefaultFS(dir)
+			for _, target := range []string{rootDir, rootWithSep} {
+				f, err := myFs.Open(target)
+				if assert.NoError(t, err) {
+					info, statErr := f.Stat()
+					assert.NoError(t, statErr)
+					assert.True(t, info.IsDir())
+					_ = f.Close()
+				}
+			}
+		}
+	})
+
+	t.Run("Context.File serves root index and rejects sibling prefix collision", func(t *testing.T) {
+		e := New()
+		e.Filesystem = NewDefaultFS(rootDir)
+		e.GET("/root", func(c *Context) error {
+			return c.File(rootDir)
+		})
+		e.GET("/sibling", func(c *Context) error {
+			return c.File(siblingPath)
+		})
+
+		status, body := request(http.MethodGet, "/root", e)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, "root-index", body)
+
+		status, _ = request(http.MethodGet, "/sibling", e)
+		assert.Equal(t, http.StatusNotFound, status)
+	})
+
+	t.Run("opens filesystem root itself", func(t *testing.T) {
+		volRoot := filepath.VolumeName(rootDir) + string(os.PathSeparator)
+		myFs := NewDefaultFS(volRoot)
+		f, err := myFs.Open(volRoot)
+		if assert.NoError(t, err) {
+			info, statErr := f.Stat()
+			assert.NoError(t, statErr)
+			assert.True(t, info.IsDir())
+			_ = f.Close()
+		}
+	})
+}
+
 func TestEcho_StaticFS(t *testing.T) {
 	dotsInFilenameFS := fstest.MapFS{
 		// On Windows filename `%2f..` can not be created but in Linux it is possible.
