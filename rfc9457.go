@@ -90,11 +90,15 @@ func ProblemDetailsHTTPErrorHandler(exposeError bool) HTTPErrorHandler {
 
 			var he *HTTPError
 			var be *BindingError
-			if errors.As(err, &be) {
-				// BindingError embeds *HTTPError, so errors.As does not find it as one.
+			isHTTPError := errors.As(err, &he)
+			// BindingError embeds *HTTPError, so errors.As does not find it as one.
+			// An *HTTPError that wraps a BindingError keeps its own message.
+			if errors.As(err, &be) && !(isHTTPError && errors.As(he, new(*BindingError))) {
 				he = be.HTTPError
+			} else {
+				be = nil
 			}
-			if he != nil || errors.As(err, &he) {
+			if he != nil {
 				pe.Detail = he.Message
 				if exposeError {
 					if wrapped := he.Unwrap(); wrapped != nil {
